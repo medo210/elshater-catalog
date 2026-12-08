@@ -2,6 +2,7 @@ const PAGE_SIZE = 30;
 
 const state = {
   view: 'catalog', // 'catalog' | 'channels'
+  tab: 'home', // 'home' | 'favorites' | 'archive'
   meta: null,
   channels: [],
   products: [],
@@ -149,6 +150,7 @@ async function copyCode(code, btnEl) {
 
 function buildCatalogUrl(overrides = {}) {
   const f = { ...state.filters, ...overrides };
+  const tab = overrides.tab !== undefined ? overrides.tab : state.tab;
   const page = overrides.page !== undefined ? overrides.page : state.currentPage;
   const params = new URLSearchParams();
   if (f.channel && f.channel !== 'all') params.set('channel', f.channel);
@@ -162,8 +164,9 @@ function buildCatalogUrl(overrides = {}) {
   if (f.imported) params.set('imported', '1');
   if (f.sort && f.sort !== 'newest') params.set('sort', f.sort);
   if (page > 1) params.set('page', String(page));
+  const basePath = tab === 'favorites' ? '/favorites' : tab === 'archive' ? '/archive' : '/';
   const qs = params.toString();
-  return qs ? `/?${qs}` : '/';
+  return qs ? `${basePath}?${qs}` : basePath;
 }
 
 function syncUrl(replace = false) {
@@ -174,8 +177,15 @@ function syncUrl(replace = false) {
 }
 
 function hydrateStateFromUrl() {
-  const path = window.location.pathname;
-  state.view = path === '/channels' || path === '/channels/' ? 'channels' : 'catalog';
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/channels') {
+    state.view = 'channels';
+  } else {
+    state.view = 'catalog';
+    if (path === '/favorites') state.tab = 'favorites';
+    else if (path === '/archive') state.tab = 'archive';
+    else state.tab = 'home';
+  }
   const sp = new URLSearchParams(window.location.search);
   state.filters.channel = sp.get('channel') || 'all';
   state.filters.category = sp.get('category') || 'الكل';
@@ -222,6 +232,7 @@ async function fetchProducts(resetPage = true) {
   if (resetPage) state.currentPage = 1;
   const params = new URLSearchParams();
   const f = state.filters;
+  params.set('tab', state.tab || 'home');
   if (f.channel && f.channel !== 'all') params.set('channel', f.channel);
   if (f.q) params.set('q', f.q);
   if (f.category && f.category !== 'الكل') params.set('category', f.category);
@@ -250,6 +261,10 @@ function renderMeta() {
   const { settings, categories, stats, channels = [] } = state.meta;
 
   $('#channelsCountBadge').textContent = channels.length;
+  const favBadge = $('#favCountBadge');
+  if (favBadge) favBadge.textContent = Number(stats.totalFavorites || 0).toLocaleString('en-US');
+  const archBadge = $('#archCountBadge');
+  if (archBadge) archBadge.textContent = Number(stats.totalArchived || 0).toLocaleString('en-US');
 
   $('#lastSyncText').innerHTML = settings.lastSyncAt
     ? `<span class="meta-pill-group">
@@ -344,12 +359,15 @@ function renderChannelsPage() {
     .join('');
 }
 
-function setView(view, pushUrl = true) {
+function setView(view, pushUrl = true, tab = null) {
   state.view = view;
+  if (tab) state.tab = tab;
   const isChannels = view === 'channels';
   $('#channelsView').classList.toggle('hidden', !isChannels);
   $('#catalogView').classList.toggle('hidden', isChannels);
-  $('#navHomeLink').classList.toggle('nav-active', !isChannels);
+  $('#navHomeLink').classList.toggle('nav-active', !isChannels && state.tab === 'home');
+  $('#navFavLink').classList.toggle('nav-active', !isChannels && state.tab === 'favorites');
+  $('#navArchLink').classList.toggle('nav-active', !isChannels && state.tab === 'archive');
   $('#navChannelsLink').classList.toggle('nav-active', isChannels);
   if (pushUrl) syncUrl(false);
   if (isChannels) {
@@ -369,13 +387,14 @@ function renderProducts() {
   const end = Math.min(start + pageItems.length, total);
 
   if (total === 0) {
-    $('#resultsCountText').innerHTML = `<span class="meta-pill subtle">لا توجد منتجات مطابقة للفلاتر الحالية</span>`;
-    grid.innerHTML = `
-      <div class="empty-state">
-        <h3>لا توجد منتجات في هذه الفترة أو الفلتر 🔎</h3>
-        <p style="margin-top:6px;">لو اخترت قناة جديدة أو تاريخ أقدم، اضغط على زرار <strong>"📡 سحب هذه الفترة"</strong> أو <strong>"🔄 تحديث الجديد"</strong> فوق عشان نسحب منتجاتها من التليجرام.</p>
-      </div>
-    `;
+    const emptyMsg =
+      state.tab === 'favorites'
+        ? 'المفضلة فارغة حالياً ❤️ — اضغط على أيقونة القلب على أي منتج لإضافته هنا'
+        : state.tab === 'archive'
+          ? 'الأرشيف فارغ حالياً 🗄️ — أي منتج تضغط عليه أرشيف هيظهر هنا وتقدر ترجّعه في أي وقت'
+          : 'لا توجد منتجات في هذه الفترة أو الفلتر 🔎';
+    $('#resultsCountText').innerHTML = `<span class="meta-pill subtle">لا توجد منتجات</span>`;
+    grid.innerHTML = `<div class="empty-state"><h3>${emptyMsg}</h3></div>`;
     return;
   }
 
@@ -395,10 +414,26 @@ function renderProducts() {
       const dateStr = formatShortDate(p.date);
       const ch = getChannelByUsername(p.channel);
 
+      const favIconSvg = p.isFavorite
+        ? '<svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>';
+
+      const archIconSvg = p.isArchived
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>';
+
       return `
-        <article class="product-card">
+        <article class="product-card" data-card-id="${escapeHtml(p.id)}">
           <div class="product-media" data-zoom-img="${escapeHtml(img)}" data-zoom-title="${escapeHtml(p.effectiveTitle)}">
             <img src="${escapeHtml(img)}" alt="${escapeHtml(p.effectiveTitle)}" loading="lazy" />
+            <div class="card-icon-actions">
+              <button type="button" class="card-icon-btn ${p.isFavorite ? 'fav-active' : ''}" data-toggle-fav="${escapeHtml(p.id)}" title="${p.isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة'}">
+                ${favIconSvg}
+              </button>
+              <button type="button" class="card-icon-btn ${p.isArchived ? 'restore-btn' : 'arch-btn'}" data-toggle-arch="${escapeHtml(p.id)}" title="${p.isArchived ? 'استرجاع من الأرشيف' : 'نقل للأرشيف'}">
+                ${archIconSvg}
+              </button>
+            </div>
             ${
               p.cartonQty
                 ? `<div class="card-badges"><span class="badge badge-carton">📦 الكرتونة: ${escapeHtml(p.cartonQty)}</span></div>`
@@ -544,17 +579,32 @@ function openProductModal(id) {
       </div>
       <div class="detail-desc">${escapeHtml(p.description || p.rawText)}</div>
       <div class="detail-actions">
+        <button type="button" class="btn ${p.isFavorite ? 'btn-gold' : 'btn-outline'} btn-sm" id="modalFavBtn">
+          ${p.isFavorite ? '❤️ في المفضلة' : '🤍 إضافة للمفضلة'}
+        </button>
+        <button type="button" class="btn btn-outline btn-sm" id="modalArchBtn">
+          ${p.isArchived ? '↩️ استرجاع من الأرشيف' : '🗄️ نقل للأرشيف'}
+        </button>
         ${
           p.code
-            ? `<button class="btn btn-primary" data-copy-code="${escapeHtml(p.code)}">📋 نسخ الكود (${escapeHtml(p.code)})</button>`
+            ? `<button class="btn btn-primary btn-sm" data-copy-code="${escapeHtml(p.code)}">📋 نسخ الكود (${escapeHtml(p.code)})</button>`
             : ''
         }
-        <a href="${escapeHtml(p.telegramUrl)}" target="_blank" rel="noopener" class="btn btn-outline">فتح البوست على التليجرام ↗</a>
+        <a href="${escapeHtml(p.telegramUrl)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">فتح البوست على التليجرام ↗</a>
       </div>
     </div>
   `;
 
   $('#productModal').classList.remove('hidden');
+
+  $('#modalFavBtn').addEventListener('click', async () => {
+    await toggleProductStatus(p.id, { isFavorite: !p.isFavorite });
+    openProductModal(p.id);
+  });
+  $('#modalArchBtn').addEventListener('click', async () => {
+    await toggleProductStatus(p.id, { isArchived: !p.isArchived });
+    $('#productModal').classList.add('hidden');
+  });
 
   $('#productModalContent').querySelectorAll('[data-switch-img]').forEach((thumb) => {
     thumb.addEventListener('click', () => {
@@ -1052,12 +1102,85 @@ function applyPreset(preset) {
   if (state.view === 'catalog') fetchProducts(true);
 }
 
+async function toggleProductStatus(id, patch) {
+  const p = state.products.find((x) => x.id === id);
+  if (!p) return;
+  const prevFav = p.isFavorite;
+  const prevArch = p.isArchived;
+
+  // Optimistic update
+  if (patch.isFavorite !== undefined) p.isFavorite = patch.isFavorite;
+  if (patch.isArchived !== undefined) p.isArchived = patch.isArchived;
+
+  // Update live nav badges in memory (0 extra D1 reads!)
+  if (state.meta?.stats) {
+    if (patch.isFavorite !== undefined && patch.isFavorite !== prevFav && !p.isArchived) {
+      state.meta.stats.totalFavorites = Math.max(0, (state.meta.stats.totalFavorites || 0) + (patch.isFavorite ? 1 : -1));
+    }
+    if (patch.isArchived !== undefined && patch.isArchived !== prevArch) {
+      state.meta.stats.totalArchived = Math.max(0, (state.meta.stats.totalArchived || 0) + (patch.isArchived ? 1 : -1));
+      if (p.isFavorite) {
+        state.meta.stats.totalFavorites = Math.max(0, (state.meta.stats.totalFavorites || 0) + (patch.isArchived ? -1 : 1));
+      }
+    }
+    renderMeta();
+  }
+
+  // If item no longer belongs to current tab, remove from list immediately
+  const shouldRemove =
+    (state.tab === 'home' && p.isArchived) ||
+    (state.tab === 'favorites' && (!p.isFavorite || p.isArchived)) ||
+    (state.tab === 'archive' && !p.isArchived);
+
+  if (shouldRemove) {
+    state.products = state.products.filter((x) => x.id !== id);
+    state.totalProducts = Math.max(0, state.totalProducts - 1);
+  }
+  renderProducts();
+  renderPagination();
+
+  if (patch.isFavorite !== undefined) {
+    showToast(patch.isFavorite ? 'تمت الإضافة إلى المفضلة ❤️' : 'تمت الإزالة من المفضلة');
+  } else if (patch.isArchived !== undefined) {
+    showToast(patch.isArchived ? 'تم نقل المنتج للأرشيف 🗄️' : 'تم استرجاع المنتج للرئيسية ↩️');
+  }
+
+  try {
+    const res = await fetch(`/api/products/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw new Error('فشل الحفظ');
+  } catch {
+    showToast('❌ تعذر حفظ الحالة — حاول مرة أخرى');
+    fetchMeta();
+    fetchProducts(false);
+  }
+}
+
 function bindEvents() {
   // Real nav links (left-click SPA, right-click / ctrl-click native new tab!)
   $('#navHomeLink').addEventListener('click', (e) => {
     if (!isPlainLeftClick(e)) return;
     e.preventDefault();
-    setView('catalog', true);
+    state.currentPage = 1;
+    setView('catalog', true, 'home');
+    fetchProducts(true);
+  });
+  $('#navFavLink').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    state.currentPage = 1;
+    setView('catalog', true, 'favorites');
+    fetchProducts(true);
+  });
+  $('#navArchLink').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    state.currentPage = 1;
+    setView('catalog', true, 'archive');
+    fetchProducts(true);
   });
   $('#navChannelsLink').addEventListener('click', (e) => {
     if (!isPlainLeftClick(e)) return;
@@ -1067,7 +1190,9 @@ function bindEvents() {
   $('#backToCatalogBtn').addEventListener('click', (e) => {
     if (!isPlainLeftClick(e)) return;
     e.preventDefault();
-    setView('catalog', true);
+    state.currentPage = 1;
+    setView('catalog', true, 'home');
+    fetchProducts(true);
   });
 
   window.addEventListener('popstate', async () => {
@@ -1448,6 +1573,22 @@ function bindEvents() {
 
   // Product grid click delegation
   $('#productsGrid').addEventListener('click', (e) => {
+    const favBtn = e.target.closest('[data-toggle-fav]');
+    if (favBtn) {
+      e.stopPropagation();
+      const id = favBtn.dataset.toggleFav;
+      const p = state.products.find((x) => x.id === id);
+      if (p) toggleProductStatus(id, { isFavorite: !p.isFavorite });
+      return;
+    }
+    const archBtn = e.target.closest('[data-toggle-arch]');
+    if (archBtn) {
+      e.stopPropagation();
+      const id = archBtn.dataset.toggleArch;
+      const p = state.products.find((x) => x.id === id);
+      if (p) toggleProductStatus(id, { isArchived: !p.isArchived });
+      return;
+    }
     const copyBtn = e.target.closest('[data-copy-code]');
     if (copyBtn) {
       e.stopPropagation();

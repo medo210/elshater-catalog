@@ -1061,6 +1061,57 @@ input[type="search"]::-webkit-search-decoration {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }
 
+.card-icon-actions {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 3;
+}
+
+.card-icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.9);
+  color: #44403C;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+  padding: 0;
+}
+
+.card-icon-btn:hover {
+  background: #FFF;
+  color: #1C1917;
+}
+
+.card-icon-btn.fav-active {
+  background: #DC2626;
+  border-color: #DC2626;
+  color: #FFF;
+}
+
+.card-icon-btn.arch-btn:hover {
+  background: #1C1917;
+  border-color: #1C1917;
+  color: #E8C97F;
+}
+
+.card-icon-btn.restore-btn {
+  background: #15803D;
+  border-color: #15803D;
+  color: #FFF;
+}
+.card-icon-btn.restore-btn:hover {
+  background: #166534;
+}
+
 .photo-count-badge {
   position: absolute;
   bottom: 8px;

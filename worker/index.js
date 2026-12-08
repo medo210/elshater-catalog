@@ -460,6 +460,8 @@ function rowToProduct(row) {
     effectiveCategory: row.category,
     isOffer: Boolean(row.is_offer),
     isImported: Boolean(row.is_imported),
+    isFavorite: Boolean(row.is_favorite),
+    isArchived: Boolean(row.is_archived),
     displayImages,
     date: row.date,
     views: row.views,
@@ -713,6 +715,33 @@ export default {
       });
     }
 
+    // 1.45 Toggle Favorite / Archive status for a product (1 row write by primary key)
+    if (pathname.startsWith('/api/products/') && pathname.endsWith('/status') && request.method === 'PATCH') {
+      const id = decodeURIComponent(pathname.slice('/api/products/'.length, -'/status'.length));
+      if (!id) return json({ error: 'Missing product id' }, 400);
+      const body = await request.json().catch(() => ({}));
+      const sets = [];
+      const vals = [];
+      if (body.isFavorite !== undefined) {
+        sets.push('is_favorite = ?');
+        vals.push(body.isFavorite ? 1 : 0);
+      }
+      if (body.isArchived !== undefined) {
+        sets.push('is_archived = ?');
+        vals.push(body.isArchived ? 1 : 0);
+      }
+      if (sets.length === 0) return json({ error: 'Nothing to update' }, 400);
+      await env.DB.prepare(`UPDATE products SET ${sets.join(', ')} WHERE id = ?`)
+        .bind(...vals, id)
+        .run();
+      return json({
+        ok: true,
+        id,
+        isFavorite: body.isFavorite,
+        isArchived: body.isArchived,
+      });
+    }
+
     // 1.5 CHANNELS CRUD API
     if (pathname === '/api/channels' && request.method === 'GET') {
       await ensureDefaultChannel(env);
@@ -806,12 +835,15 @@ export default {
         ? 'SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products WHERE channel = ?'
         : 'SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products';
 
-      const [catRows, statsRow, metaRows, chRows, chCounts] = await Promise.all([
+      const [catRows, statsRow, metaRows, chRows, chCounts, tabCounts] = await Promise.all([
         hasChFilter ? env.DB.prepare(catSql).bind(selectedChannel).all() : env.DB.prepare(catSql).all(),
         hasChFilter ? env.DB.prepare(statsSql).bind(selectedChannel).first() : env.DB.prepare(statsSql).first(),
         env.DB.prepare('SELECT key, value FROM meta').all(),
         env.DB.prepare('SELECT * FROM channels ORDER BY added_at ASC').all(),
-        env.DB.prepare('SELECT channel, COUNT(*) AS c FROM products GROUP BY channel').all(),
+        env.DB.prepare('SELECT channel, COUNT(*) AS c FROM products WHERE is_archived = 0 GROUP BY channel').all(),
+        env.DB.prepare(
+          'SELECT SUM(CASE WHEN is_favorite = 1 AND is_archived = 0 THEN 1 ELSE 0 END) AS favCount, SUM(CASE WHEN is_archived = 1 THEN 1 ELSE 0 END) AS archCount FROM products'
+        ).first(),
       ]);
 
       const metaMap = {};
@@ -838,6 +870,8 @@ export default {
           totalAll: grandTotal,
           totalVisible: statsRow?.totalVisible || 0,
           totalOffers: statsRow?.totalOffers || 0,
+          totalFavorites: tabCounts?.favCount || 0,
+          totalArchived: tabCounts?.archCount || 0,
           minPrice: statsRow?.minPrice || 0,
           maxPrice: statsRow?.maxPrice || 10000,
         },
@@ -848,6 +882,16 @@ export default {
     if (pathname === '/api/products') {
       const conds = [];
       const binds = [];
+
+      const tab = (url.searchParams.get('tab') || 'home').trim().toLowerCase();
+      if (tab === 'favorites') {
+        conds.push('is_favorite = 1');
+        conds.push('is_archived = 0');
+      } else if (tab === 'archive') {
+        conds.push('is_archived = 1');
+      } else {
+        conds.push('is_archived = 0');
+      }
 
       const channelFilter = (url.searchParams.get('channel') || '').trim().toLowerCase();
       if (channelFilter && channelFilter !== 'all') {

@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS products (
   category TEXT NOT NULL DEFAULT 'أخرى',
   is_offer INTEGER NOT NULL DEFAULT 0,
   is_imported INTEGER NOT NULL DEFAULT 0,
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  is_archived INTEGER NOT NULL DEFAULT 0,
   remote_images TEXT NOT NULL DEFAULT '[]',
   date TEXT,
   date_ms INTEGER,
@@ -25,6 +27,8 @@ CREATE INDEX IF NOT EXISTS idx_products_date_ms ON products(date_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 CREATE INDEX IF NOT EXISTS idx_products_price ON products(price);
 CREATE INDEX IF NOT EXISTS idx_products_channel ON products(channel);
+CREATE INDEX IF NOT EXISTS idx_products_favorite ON products(is_favorite);
+CREATE INDEX IF NOT EXISTS idx_products_archived ON products(is_archived);
 
 CREATE TABLE IF NOT EXISTS channels (
   username TEXT PRIMARY KEY,
