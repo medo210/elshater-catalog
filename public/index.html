@@ -56,16 +56,54 @@
         <div class="channels-page-head">
           <div>
             <h1>📢 إدارة قنوات التليجرام</h1>
-            <p class="muted small">أضف روابط قنوات تليجرام عامة وسحب منتجاتها تلقائياً مع اسم وصورة كل قناة</p>
+            <p class="muted small">أضف روابط قنوات عامة أو خاصة (بعد ربط حسابك أدناه) واسحب منتجاتها بالاسم والصورة</p>
           </div>
           <a href="/" class="btn btn-primary btn-sm" id="backToCatalogBtn">← العودة للرئيسية</a>
+        </div>
+
+        <!-- Telegram Account Connection Card (for Private Channels) -->
+        <div class="tg-auth-card" id="tgAuthCard">
+          <div class="tg-auth-head">
+            <div>
+              <h2>🔐 ربط حساب تليجرام (للقنوات الخاصة)</h2>
+              <p class="muted small">سجّل مرة واحدة بـ API_ID و API_HASH من المتصفح مباشرة بدون أي برامج خارجية — الجلسة بتتحفظ في متصفحك فقط</p>
+            </div>
+            <span class="meta-pill subtle" id="tgAuthBadge">غير متصل</span>
+          </div>
+
+          <!-- Disconnected Form -->
+          <div id="tgLoginFormWrap">
+            <div class="tg-auth-grid">
+              <input type="text" id="tgApiIdInput" placeholder="API_ID (رقم)" dir="ltr" />
+              <input type="text" id="tgApiHashInput" placeholder="API_HASH" dir="ltr" />
+              <input type="tel" id="tgPhoneInput" placeholder="رقم الموبايل (+2010xxxxxxxx)" dir="ltr" />
+              <button type="button" class="btn btn-primary" id="tgStartLoginBtn">📲 إرسال كود التفعيل</button>
+            </div>
+
+            <div class="tg-code-step hidden" id="tgCodeStep">
+              <input type="text" id="tgCodeInput" placeholder="أدخل الكود اللي وصلك على تليجرام..." dir="ltr" />
+              <input type="password" id="tgPassInput" placeholder="كلمة سر التحقق بخطوتين (لو مفعّلة)" dir="ltr" />
+              <button type="button" class="btn btn-gold" id="tgSubmitCodeBtn">✅ تأكيد وتسجيل الدخول</button>
+            </div>
+            <div id="tgAuthError" class="add-channel-error hidden" style="margin-top:10px;margin-bottom:0;"></div>
+          </div>
+
+          <!-- Connected State -->
+          <div id="tgConnectedWrap" class="hidden">
+            <div class="tg-connected-bar">
+              <span id="tgConnectedUser" class="meta-pill gold"></span>
+              <button type="button" class="btn btn-gold btn-sm" id="tgLoadMyChannelsBtn">📋 عرض قنواتي الخاصة لإضافتها</button>
+              <button type="button" class="btn btn-outline btn-sm" id="tgLogoutBtn" style="color:#DC2626;">تسجيل خروج</button>
+            </div>
+            <div id="tgMyChannelsList" class="tg-my-channels-list hidden"></div>
+          </div>
         </div>
 
         <form id="addChannelForm" class="add-channel-card">
           <input
             type="text"
             id="channelUrlInput"
-            placeholder="الصق رابط القناة أو اليوزر (مثلاً: https://t.me/kayanelshater أو @username)..."
+            placeholder="الصق رابط أي قناة عامة أو رابط دعوة خاص (https://t.me/+... أو https://t.me/username)..."
             dir="auto"
             required
           />

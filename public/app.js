@@ -569,6 +569,130 @@ function openProductModal(id) {
   });
 }
 
+// ==================== IN-BROWSER TELEGRAM CLIENT (LAZY LOADED) ====================
+const TG_STORAGE_KEY = 'elshater_tg_auth';
+let tgBridgePromise = null;
+let tgAuthState = { connected: false, me: null };
+let pendingCodeResolve = null;
+let pendingPassResolve = null;
+
+function loadSavedTgAuth() {
+  try {
+    return JSON.parse(localStorage.getItem(TG_STORAGE_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function saveTgAuth(obj) {
+  localStorage.setItem(TG_STORAGE_KEY, JSON.stringify(obj));
+}
+
+function clearTgAuth() {
+  localStorage.removeItem(TG_STORAGE_KEY);
+}
+
+function ensureTgBridge() {
+  if (window.TgBridge) return Promise.resolve(window.TgBridge);
+  if (tgBridgePromise) return tgBridgePromise;
+  tgBridgePromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = '/tg-browser.js';
+    s.onload = () => (window.TgBridge ? resolve(window.TgBridge) : reject(new Error('تعذر تحميل مكتبة تليجرام')));
+    s.onerror = () => reject(new Error('تعذر تحميل مكتبة تليجرام للمتصفح'));
+    document.head.appendChild(s);
+  });
+  return tgBridgePromise;
+}
+
+async function uploadPrivateMedia(key, bytes) {
+  const res = await fetch(`/api/private/media?key=${encodeURIComponent(key)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: bytes,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'فشل رفع الصورة');
+  return data.url;
+}
+
+async function importPrivateBatch(channelMeta, products) {
+  const res = await fetch('/api/private/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel: channelMeta, products }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'فشل حفظ المنتجات');
+  return data;
+}
+
+function updateTgAuthUI() {
+  const badge = $('#tgAuthBadge');
+  const formWrap = $('#tgLoginFormWrap');
+  const connWrap = $('#tgConnectedWrap');
+  if (!badge) return;
+
+  if (tgAuthState.connected && tgAuthState.me) {
+    badge.textContent = '✅ متصل';
+    badge.className = 'meta-pill gold';
+    formWrap.classList.add('hidden');
+    connWrap.classList.remove('hidden');
+    const name = `${tgAuthState.me.firstName || ''} ${tgAuthState.me.lastName || ''}`.trim() || tgAuthState.me.username || 'حسابك';
+    $('#tgConnectedUser').textContent = `👤 متصل بحساب: ${name}`;
+  } else {
+    badge.textContent = 'غير متصل';
+    badge.className = 'meta-pill subtle';
+    formWrap.classList.remove('hidden');
+    connWrap.classList.add('hidden');
+    const saved = loadSavedTgAuth();
+    if (saved) {
+      if (saved.apiId && !$('#tgApiIdInput').value) $('#tgApiIdInput').value = saved.apiId;
+      if (saved.apiHash && !$('#tgApiHashInput').value) $('#tgApiHashInput').value = saved.apiHash;
+    }
+  }
+}
+
+async function ensureTgConnected() {
+  if (tgAuthState.connected && window.TgBridge) return true;
+  const saved = loadSavedTgAuth();
+  if (!saved || !saved.apiId || !saved.apiHash || !saved.sessionString) return false;
+  try {
+    const bridge = await ensureTgBridge();
+    const res = await bridge.restore(saved);
+    if (res && res.me) {
+      tgAuthState = { connected: true, me: res.me };
+      saveTgAuth({ ...saved, sessionString: res.sessionString, me: res.me });
+      updateTgAuthUI();
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+async function addPrivateChannelViaBrowser(inputOrKey) {
+  const ok = await ensureTgConnected();
+  if (!ok) {
+    throw new Error('سجّل دخولك في كارت "ربط حساب تليجرام" فوق الأول عشان نقدر نفتح القناة الخاصة');
+  }
+  const bridge = await ensureTgBridge();
+  const info = await bridge.resolveChannelWithAvatar(inputOrKey);
+  let avatarUrl = '';
+  if (info.avatarBytes) {
+    avatarUrl = await uploadPrivateMedia(`avatar_${info.username}.jpg`, info.avatarBytes);
+  }
+  await importPrivateBatch(
+    {
+      username: info.username,
+      title: info.title,
+      avatar: avatarUrl,
+      subscribers: info.subscribers,
+    },
+    []
+  );
+  return info;
+}
+
 // ==================== MULTI-CHANNEL LIVE SYNC ====================
 let batchCancelRequested = false;
 
@@ -762,6 +886,50 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
       let beforeId = null;
       let chPages = 0;
 
+      // Private channels sync directly via in-browser GramJS WebSocket!
+      if (ch.username.startsWith('priv_')) {
+        const ok = await ensureTgConnected();
+        if (!ok) {
+          chLog.status = 'error';
+          progress.error = `قناة "${ch.title}" خاصة — اربط حساب تليجرام من صفحة القنوات أولاً لسحبها.`;
+          renderSyncStatus(progress);
+          continue;
+        }
+        try {
+          const bridge = await ensureTgBridge();
+          const res = await bridge.syncPrivateChannel({
+            channelKey: ch.username,
+            fromDate,
+            toDate,
+            shouldCancel: () => batchCancelRequested,
+            uploadMedia: uploadPrivateMedia,
+            importBatch: importPrivateBatch,
+            onProgress: (p) => {
+              progress.scannedPosts = p.scanned || progress.scannedPosts;
+              progress.added = p.added || progress.added;
+              progress.updated = p.updated || progress.updated;
+              chLog.added = p.added || 0;
+              chLog.updated = p.updated || 0;
+              chLog.matchedInRange = p.matched || 0;
+              if (p.currentDate) progress.currentDate = p.currentDate;
+              if (p.totalProducts) progress.totalProducts = p.totalProducts;
+              progress.elapsedMs = Date.now() - startedAt;
+              renderSyncStatus(progress);
+            },
+          });
+          chLog.added = res.added || 0;
+          chLog.updated = res.updated || 0;
+          chLog.matchedInRange = res.matched || 0;
+          if (res.totalProducts) progress.totalProducts = res.totalProducts;
+          chLog.status = batchCancelRequested ? 'waiting' : 'done';
+        } catch (err) {
+          chLog.status = 'error';
+          progress.error = `خطأ في القناة الخاصة ${ch.title}: ${err.message}`;
+        }
+        renderSyncStatus(progress);
+        continue;
+      }
+
       while (chPages < maxPagesPerChannel && !batchCancelRequested) {
         const res = await fetch('/api/sync/batch', {
           method: 'POST',
@@ -861,7 +1029,137 @@ function bindEvents() {
     if (state.view === 'catalog') await fetchProducts(false);
   });
 
-  // Add Channel Form
+  // In-browser Telegram Auth Events
+  $('#tgStartLoginBtn').addEventListener('click', async () => {
+    const apiId = $('#tgApiIdInput').value.trim();
+    const apiHash = $('#tgApiHashInput').value.trim();
+    const phone = $('#tgPhoneInput').value.trim();
+    const errBox = $('#tgAuthError');
+    const btn = $('#tgStartLoginBtn');
+    errBox.classList.add('hidden');
+
+    if (!apiId || !apiHash || !phone) {
+      errBox.textContent = '❌ من فضلك أدخل API_ID و API_HASH ورقم الموبايل (مثلاً +2010xxxxxxxx)';
+      errBox.classList.remove('hidden');
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري الاتصال بتليجرام...';
+
+    try {
+      const bridge = await ensureTgBridge();
+      const loginPromise = bridge.connect({
+        apiId: Number(apiId),
+        apiHash,
+        phoneNumber: async () => phone,
+        phoneCode: () =>
+          new Promise((resolve) => {
+            pendingCodeResolve = resolve;
+            $('#tgCodeStep').classList.remove('hidden');
+            $('#tgCodeInput').focus();
+            btn.textContent = '✉️ تم إرسال الكود — أدخله بالأسفل';
+          }),
+        password: () =>
+          new Promise((resolve) => {
+            const p = $('#tgPassInput').value.trim();
+            if (p) return resolve(p);
+            pendingPassResolve = resolve;
+            showToast('أدخل كلمة سر التحقق بخطوتين واضغط تأكيد');
+          }),
+      });
+
+      const result = await loginPromise;
+      tgAuthState = { connected: true, me: result.me };
+      saveTgAuth({ apiId: Number(apiId), apiHash, sessionString: result.sessionString, me: result.me });
+      $('#tgCodeStep').classList.add('hidden');
+      updateTgAuthUI();
+      showToast('تم ربط حساب تليجرام بنجاح ✅ تقدر تضيف وتسحب القنوات الخاصة دلوقتي!');
+    } catch (err) {
+      errBox.textContent = `❌ ${err.message || 'فشل تسجيل الدخول'}`;
+      errBox.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '📲 إرسال كود التفعيل';
+      pendingCodeResolve = null;
+      pendingPassResolve = null;
+    }
+  });
+
+  $('#tgSubmitCodeBtn').addEventListener('click', () => {
+    const code = $('#tgCodeInput').value.trim();
+    const pass = $('#tgPassInput').value.trim();
+    if (pendingCodeResolve && code) {
+      const fn = pendingCodeResolve;
+      pendingCodeResolve = null;
+      fn(code);
+    } else if (pendingPassResolve && pass) {
+      const fn = pendingPassResolve;
+      pendingPassResolve = null;
+      fn(pass);
+    }
+  });
+
+  $('#tgLogoutBtn').addEventListener('click', async () => {
+    clearTgAuth();
+    tgAuthState = { connected: false, me: null };
+    if (window.TgBridge) await window.TgBridge.disconnect();
+    $('#tgMyChannelsList').classList.add('hidden');
+    updateTgAuthUI();
+    showToast('تم تسجيل الخروج من حساب تليجرام');
+  });
+
+  $('#tgLoadMyChannelsBtn').addEventListener('click', async () => {
+    const btn = $('#tgLoadMyChannelsBtn');
+    const listEl = $('#tgMyChannelsList');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري جلب قنواتك...';
+    try {
+      const bridge = await ensureTgBridge();
+      const myChannels = await bridge.listChannels();
+      listEl.classList.remove('hidden');
+      if (myChannels.length === 0) {
+        listEl.innerHTML = '<div class="small muted">لم يتم العثور على قنوات في حسابك</div>';
+      } else {
+        listEl.innerHTML = myChannels
+          .map(
+            (c) => `
+            <div class="tg-my-ch-item">
+              <span title="${escapeHtml(c.title)}">${c.isPrivate ? '🔒' : '🌐'} ${escapeHtml(c.title)}</span>
+              <button type="button" class="btn btn-gold btn-sm" data-pick-my-ch="${escapeHtml(c.username)}">➕ إضافة</button>
+            </div>
+          `
+          )
+          .join('');
+      }
+    } catch (err) {
+      showToast(`خطأ: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '📋 عرض قنواتي الخاصة لإضافتها';
+    }
+  });
+
+  $('#tgMyChannelsList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-pick-my-ch]');
+    if (!btn) return;
+    const key = btn.dataset.pickMyCh;
+    btn.disabled = true;
+    btn.textContent = '⏳...';
+    try {
+      const info = await addPrivateChannelViaBrowser(key);
+      showToast(`تمت إضافة "${info.title}" ✅`);
+      btn.textContent = '✓ مضافة';
+      await fetchMeta();
+      renderChannelsPage();
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+      btn.disabled = false;
+      btn.textContent = '➕ إضافة';
+    }
+  });
+
+  // Add Channel Form (supports BOTH public links AND private invite links t.me/+...!)
   $('#addChannelForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = $('#channelUrlInput').value.trim();
@@ -872,17 +1170,25 @@ function bindEvents() {
     submitBtn.textContent = '⏳ جاري جلب بيانات القناة...';
 
     try {
-      const res = await fetch('/api/channels', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'فشل إضافة القناة');
-      $('#channelUrlInput').value = '';
-      showToast(`تمت إضافة قناة "${data.channel.title}" بنجاح ✅`);
-      await fetchMeta();
-      renderChannelsPage();
+      if (/t\.me\/(\+|joinchat\/)/i.test(input)) {
+        const info = await addPrivateChannelViaBrowser(input);
+        $('#channelUrlInput').value = '';
+        showToast(`تمت إضافة القناة الخاصة "${info.title}" بنجاح ✅`);
+        await fetchMeta();
+        renderChannelsPage();
+      } else {
+        const res = await fetch('/api/channels', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'فشل إضافة القناة');
+        $('#channelUrlInput').value = '';
+        showToast(`تمت إضافة قناة "${data.channel.title}" بنجاح ✅`);
+        await fetchMeta();
+        renderChannelsPage();
+      }
     } catch (err) {
       errBox.textContent = `❌ ${err.message}`;
       errBox.classList.remove('hidden');
@@ -1148,8 +1454,13 @@ async function init() {
   bindEvents();
   hydrateStateFromUrl();
   setView(state.view, false);
+  updateTgAuthUI();
   await fetchMeta();
   await fetchProducts(false);
+  // Silently restore Telegram browser session if previously logged in
+  if (loadSavedTgAuth()?.sessionString) {
+    ensureTgConnected();
+  }
 }
 
 init();

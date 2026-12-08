@@ -701,6 +701,104 @@ button, input, select {
   object-fit: cover;
 }
 
+/* ==================== IN-BROWSER TELEGRAM AUTH CARD ==================== */
+.tg-auth-card {
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.tg-auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.tg-auth-head h2 {
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.tg-auth-grid {
+  display: grid;
+  grid-template-columns: 140px 1.3fr 1fr auto;
+  gap: 10px;
+}
+
+.tg-auth-grid input,
+.tg-code-step input {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+}
+
+.tg-auth-grid input:focus,
+.tg-code-step input:focus {
+  outline: none;
+  border-color: var(--gold);
+  background: var(--surface);
+}
+
+.tg-code-step {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.tg-connected-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tg-my-channels-list {
+  margin-top: 12px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.tg-my-ch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 0.85rem;
+}
+
+.tg-my-ch-item span {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  .tg-auth-grid,
+  .tg-code-step {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* ==================== CATEGORIES ==================== */
 .categories-section {
   background: var(--surface);

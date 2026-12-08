@@ -494,17 +494,26 @@ export default {
       return resp;
     }
 
-    // 1.3 Protected Private Sync Upload APIs (used by local GramJS script)
-    if (pathname === '/api/private/media' && request.method === 'POST') {
+    // 1.3 Private Sync Upload APIs (accepts either Bearer SYNC_SECRET or same-origin browser request)
+    const isAuthorizedPrivate = () => {
       const auth = request.headers.get('Authorization') || '';
-      if (!env.SYNC_SECRET || auth !== `Bearer ${env.SYNC_SECRET}`) {
+      if (env.SYNC_SECRET && auth === `Bearer ${env.SYNC_SECRET}`) return true;
+      const origin = request.headers.get('Origin') || '';
+      if (origin && origin === url.origin) return true;
+      return false;
+    };
+
+    if (pathname === '/api/private/media' && request.method === 'POST') {
+      if (!isAuthorizedPrivate()) {
         return json({ error: 'Unauthorized' }, 401);
       }
       const key = (url.searchParams.get('key') || '').trim();
       if (!key) return json({ error: 'Missing key' }, 400);
       const contentType = request.headers.get('Content-Type') || 'image/jpeg';
       const buf = new Uint8Array(await request.arrayBuffer());
-      if (buf.byteLength === 0) return json({ error: 'Empty body' }, 400);
+      if (buf.byteLength === 0 || buf.byteLength > 3 * 1024 * 1024) {
+        return json({ error: 'Invalid image size' }, 400);
+      }
 
       await env.DB.prepare(
         `INSERT INTO media (key, content_type, data) VALUES (?, ?, ?)
@@ -515,8 +524,7 @@ export default {
     }
 
     if (pathname === '/api/private/import' && request.method === 'POST') {
-      const auth = request.headers.get('Authorization') || '';
-      if (!env.SYNC_SECRET || auth !== `Bearer ${env.SYNC_SECRET}`) {
+      if (!isAuthorizedPrivate()) {
         return json({ error: 'Unauthorized' }, 401);
       }
       const body = await request.json().catch(() => ({}));
