@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+public/images/products/
+data/
+seed_*.sql
+*.log
+.DS_Store

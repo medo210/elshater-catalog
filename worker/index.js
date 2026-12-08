@@ -1,0 +1,640 @@
+// Cloudflare Worker + D1 backend for ElShater Telegram Catalog
+
+const ARABIC_DIGITS = {
+  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+};
+
+function toWesternDigits(str = '') {
+  return String(str).replace(/[٠-٩]/g, (d) => ARABIC_DIGITS[d] || d);
+}
+
+function normalizeArabic(str = '') {
+  return toWesternDigits(str)
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F]/g, '')
+    .trim();
+}
+
+const CATEGORIES = [
+  {
+    name: 'أطقم حلل وطهي',
+    keywords: [
+      'حلة', 'حله', 'حلل', 'كسرولة', 'كسروله', 'طاسة', 'طاسه', 'مقلاية', 'مقلايه',
+      'جريل', 'ووك', 'طاجن', 'طواجن', 'صينية فرن', 'صينيه فرن', 'جرانيت', 'تيفال',
+      'سيراميك', 'استانلس طهي', 'لبانة', 'لبانه', 'قدر', 'براد', 'كنكة', 'كنكه',
+    ],
+  },
+  {
+    name: 'أطقم سفرة وشاي وجاتوه',
+    keywords: [
+      'سفرة', 'سفره', 'جاتوه', 'شاي', 'عشاء', 'بورسلين', 'اركوبال', 'أركوبال',
+      'اركوبيركس', 'أركوبيركس', 'صيني', 'طبق', 'اطباق', 'أطباق', 'بولة', 'بوله',
+      'فنجان', 'فناجين', 'طقم قهوة', 'طقم قهوه', 'خشاف', 'طقم تقديم',
+    ],
+  },
+  {
+    name: 'معالق وشوك وسكاكين',
+    keywords: [
+      'معالق', 'ملاعق', 'ملعقة', 'ملعقه', 'شوك', 'سكاكين', 'سكين', 'سكينة', 'سكينه',
+      'طقم توزيع', 'توزيع', 'مغرفة', 'مقوار', 'مبشرة', 'مبشره', 'مقص مطبخ', 'ساطور',
+    ],
+  },
+  {
+    name: 'كاسات وأكواب وزمزميات',
+    keywords: [
+      'كاس', 'كاسات', 'كأس', 'كوب', 'اكواب', 'أكواب', 'كوبايات', 'كوباية', 'مج', 'مجات',
+      'ترمس', 'زمزمية', 'زمزميه', 'زجاجة', 'زجاجه', 'زجاجات', 'قارورة', 'دورق', 'شفشق',
+      'شوب', 'شوبات', 'استكانة', 'كوستر',
+    ],
+  },
+  {
+    name: 'توابل ومنظمات وحافظات',
+    keywords: [
+      'توابل', 'بهارات', 'منظم', 'منظمات', 'ثلاجة', 'ثلاجه', 'تلاجة', 'تلاجه',
+      'حافظة', 'حافظه', 'علب', 'علبة', 'علبه', 'برطمان', 'برطمانات', 'صفاية', 'صفايه',
+      'مطبقية', 'مطبخيه', 'باسكت', 'سلة', 'سله', 'لانش بوكس', 'تخزين', 'زيت', 'خل',
+    ],
+  },
+  {
+    name: 'أجهزة كهربائية ومفارم',
+    keywords: [
+      'خلاط', 'كبة', 'كبه', 'مضرب', 'مفرمة', 'مفرمه', 'كاتل', 'غلاية', 'غلايه',
+      'ميكروويف', 'قلاية', 'قلايه', 'اير فراير', 'سخان', 'مكواة', 'مكواه',
+      'كهرباء', 'كهربائي', 'كهربائيه', 'وات', 'شواية', 'شوايه', 'توستر', 'وافل',
+      'صانع', 'ماكينة', 'ماكينه', 'عصارة', 'عصاره', 'هاند بلندر', 'مطحنة', 'مطحنه',
+    ],
+  },
+  {
+    name: 'مستلزمات منزل وحمام',
+    keywords: [
+      'منشر', 'سلم', 'حمام', 'ممسحة', 'ممسحه', 'جردل', 'مشمع', 'فوط', 'فوطة',
+      'مفرش', 'مفارش', 'سجادة', 'سجاده', 'دواسة', 'دواسه', 'شماعة', 'شماعات',
+      'ستارة', 'ستاره', 'ترولي', 'ترابيزة', 'ترابيزه', 'كرسي', 'بوف', 'جزامة', 'جزامه',
+    ],
+  },
+  {
+    name: 'تقديم وديكور',
+    keywords: [
+      'شيالة', 'شياله', 'صينية', 'صينيه', 'صواني', 'بونبونيرة', 'بونبونيره',
+      'فازة', 'فازه', 'شمعدان', 'ديكور', 'كريستال', 'انتيك', 'أنتيك', 'ساعة', 'ساعه',
+      'برواز', 'مراية', 'مرايه', 'تابلوه', 'مبخرة', 'مبخره',
+    ],
+  },
+];
+
+function classifyCategory(text) {
+  const norm = normalizeArabic(text);
+  for (const cat of CATEGORIES) {
+    for (const kw of cat.keywords) {
+      if (norm.includes(normalizeArabic(kw))) return cat.name;
+    }
+  }
+  return 'أخرى';
+}
+
+function stripEmojisAndDecor(str = '') {
+  return str
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
+    .replace(/^[\s•·\-–—:*#]+/, '')
+    .replace(/[\s•·\-–—:*]+$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function decodeHtmlEntities(str = '') {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+function extractCode(rawText) {
+  const text = toWesternDigits(rawText);
+  const m = text.match(/(?:الكود|كود|code)\s*[:\/\-–]?\s*([A-Za-z0-9\-_]{3,20})/i);
+  return m ? m[1].trim() : '';
+}
+
+function extractPrices(rawText) {
+  const text = toWesternDigits(rawText);
+  let price = null;
+  let oldPrice = null;
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const priceLine = lines.find((l) => /(?:السعر|سعر|بـ\s*\d)/.test(l));
+  const target = priceLine || text;
+
+  const offerMatch = target.match(
+    /(\d[\d,\.]*)\s*(?:جنيه|ج\.م|ج|LE|EGP)?\s*(?:فقط|بس)?\s*(?:بدلا?\s*من|بدلاً\s*من|بدل|قبل\s*الخصم)\s*(\d[\d,\.]*)/i
+  );
+  if (offerMatch) {
+    const p1 = parseFloat(offerMatch[1].replace(/,/g, ''));
+    const p2 = parseFloat(offerMatch[2].replace(/,/g, ''));
+    if (!isNaN(p1) && !isNaN(p2)) {
+      price = Math.min(p1, p2);
+      oldPrice = Math.max(p1, p2);
+      if (oldPrice === price) oldPrice = null;
+    }
+  }
+  if (price === null && priceLine) {
+    const m = priceLine.match(/(?:السعر|سعر)\s*[:\/\-–]?\s*(\d[\d,\.]*)/i);
+    if (m) {
+      const val = parseFloat(m[1].replace(/,/g, ''));
+      if (!isNaN(val) && val > 0 && val < 500000) price = val;
+    }
+  }
+  if (price === null) {
+    const m = text.match(/(\d[\d,\.]*)\s*(?:جنيه|ج\.م|ج(?:\s|$|[^\u0600-\u06FF]))/);
+    if (m) {
+      const val = parseFloat(m[1].replace(/,/g, ''));
+      if (!isNaN(val) && val > 0 && val < 500000) price = val;
+    }
+  }
+
+  const discountPercent =
+    price && oldPrice && oldPrice > price ? Math.round(((oldPrice - price) / oldPrice) * 100) : 0;
+  return { price, oldPrice, discountPercent };
+}
+
+function extractTitleAndDescription(rawText) {
+  const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
+  const contentLines = lines.filter((line) => {
+    const clean = stripEmojisAndDecor(line);
+    if (!clean) return false;
+    if (/^#/.test(clean) && !clean.includes(' ')) return false;
+    if (/^#الشاطر/.test(clean) || /^#عرض_الشاطر/.test(clean)) return false;
+    return true;
+  });
+
+  let rawTitle = contentLines[0] || '';
+  if (stripEmojisAndDecor(rawTitle).length < 6 && contentLines[1]) {
+    rawTitle = contentLines[1];
+  }
+  let title = stripEmojisAndDecor(rawTitle);
+  if (title.includes('..') && title.indexOf('..') >= 12) {
+    title = title.split('..')[0].trim();
+  }
+  if (title.length > 90) title = title.slice(0, 87).trim() + '...';
+
+  const descLines = lines.filter((line) => {
+    const clean = stripEmojisAndDecor(line);
+    if (!clean) return false;
+    if (/^#/.test(clean)) return false;
+    if (/^(?:الكود|كود)\s*[:\/\-–]?/i.test(clean)) return false;
+    if (/^(?:السعر|سعر)\s*[:\/\-–]?/i.test(clean)) return false;
+    return true;
+  });
+
+  return { title: title || 'منتج من الشاطر', description: descLines.join('\n') };
+}
+
+function parseTelegramHtmlPage(html, channel) {
+  const moreMatch = html.match(/class="tme_messages_more[^"]*"[^>]*href="[^"]*before=(\d+)/);
+  const nextBeforeId = moreMatch ? Number(moreMatch[1]) : null;
+
+  // Split by message wrap blocks
+  const blocks = html.split('<div class="tgme_widget_message_wrap');
+  const posts = [];
+
+  for (let i = 1; i < blocks.length; i++) {
+    const block = blocks[i];
+    const postMatch = block.match(/data-post="([^/"]+)\/(\d+)"/);
+    if (!postMatch) continue;
+    const messageId = Number(postMatch[2]);
+
+    // Extract text HTML
+    let rawText = '';
+    const textMatch = block.match(/class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/);
+    if (textMatch) {
+      rawText = decodeHtmlEntities(
+        textMatch[1].replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim()
+      );
+    }
+
+    // Extract photo URLs
+    const photos = [];
+    const photoRegex = /tgme_widget_message_photo_wrap[\s\S]*?background-image:url\(['"]?(https?:\/\/[^'")]+)['"]?\)/g;
+    let pm;
+    while ((pm = photoRegex.exec(block)) !== null) {
+      if (!photos.includes(pm[1])) photos.push(pm[1]);
+    }
+    if (photos.length === 0) {
+      const vidRegex = /tgme_widget_message_video_thumb[\s\S]*?background-image:url\(['"]?(https?:\/\/[^'")]+)['"]?\)/g;
+      let vm;
+      while ((vm = vidRegex.exec(block)) !== null) {
+        if (!photos.includes(vm[1])) photos.push(vm[1]);
+      }
+    }
+
+    const dateMatch = block.match(/<time[^>]*datetime="([^"]+)"/);
+    const date = dateMatch ? dateMatch[1] : null;
+    const viewsMatch = block.match(/class="tgme_widget_message_views">([^<]+)</);
+    const views = viewsMatch ? viewsMatch[1].trim() : '';
+
+    const { price, oldPrice, discountPercent } = extractPrices(rawText);
+    const code = extractCode(rawText);
+    const { title, description } = extractTitleAndDescription(rawText);
+    const isOffer = /عرض_الشاطر|عرض\s+خاص|خصم|بدلا?\s*من|بدل\s+\d/.test(rawText) || Boolean(oldPrice);
+    const isImported = /مستورد|مستزرد/.test(rawText);
+    const category = classifyCategory(`${title} ${description}`);
+    const isProduct = photos.length > 0 && (price !== null || code !== '');
+
+    posts.push({
+      id: String(messageId),
+      messageId,
+      channel,
+      telegramUrl: `https://t.me/${channel}/${messageId}`,
+      title,
+      description,
+      searchText: normalizeArabic(`${title} ${code} ${description} ${category}`),
+      code,
+      price,
+      oldPrice,
+      discountPercent,
+      category,
+      isOffer: isOffer ? 1 : 0,
+      isImported: isImported ? 1 : 0,
+      remoteImages: photos,
+      date,
+      views,
+      isProduct,
+    });
+  }
+
+  // Sort newest-first and backfill missing dates from adjacent messages
+  posts.sort((a, b) => b.messageId - a.messageId);
+  let lastKnown = null;
+  for (let i = 0; i < posts.length; i++) {
+    if (posts[i].date) lastKnown = posts[i].date;
+    else if (lastKnown) posts[i].date = lastKnown;
+  }
+  for (let i = posts.length - 1; i >= 0; i--) {
+    if (posts[i].date) lastKnown = posts[i].date;
+    else if (lastKnown) posts[i].date = lastKnown;
+  }
+  for (const p of posts) {
+    p.dateMs = p.date ? new Date(p.date).getTime() : null;
+  }
+
+  return { posts, nextBeforeId };
+}
+
+function rowToProduct(row) {
+  let remoteImages = [];
+  try {
+    remoteImages = JSON.parse(row.remote_images || '[]');
+  } catch {}
+  const displayImages = remoteImages.map((u) => `/api/img?url=${encodeURIComponent(u)}`);
+  return {
+    id: row.id,
+    messageId: row.message_id,
+    channel: row.channel,
+    telegramUrl: row.telegram_url,
+    title: row.title,
+    effectiveTitle: row.title,
+    description: row.description,
+    code: row.code,
+    price: row.price,
+    effectivePrice: row.price,
+    oldPrice: row.old_price,
+    effectiveOldPrice: row.old_price,
+    discountPercent: row.discount_percent,
+    effectiveDiscountPercent: row.discount_percent,
+    category: row.category,
+    effectiveCategory: row.category,
+    isOffer: Boolean(row.is_offer),
+    isImported: Boolean(row.is_imported),
+    displayImages,
+    date: row.date,
+    views: row.views,
+  };
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+  });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const { pathname } = url;
+
+    // 1. Edge-cached image proxy for Telegram CDN
+    if (pathname === '/api/img') {
+      const target = url.searchParams.get('url') || '';
+      try {
+        const parsed = new URL(target);
+        const okHost =
+          parsed.hostname.endsWith('telesco.pe') ||
+          parsed.hostname.endsWith('telegram.org') ||
+          parsed.hostname.endsWith('cdn-telegram.org');
+        if (!okHost) return new Response('Forbidden host', { status: 403 });
+
+        const cache = caches.default;
+        const cacheKey = new Request(request.url, request);
+        let cached = await cache.match(cacheKey);
+        if (cached) return cached;
+
+        const imgRes = await fetch(target, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+        });
+        if (!imgRes.ok) return new Response('Image not found', { status: 404 });
+
+        const resp = new Response(imgRes.body, {
+          status: 200,
+          headers: {
+            'Content-Type': imgRes.headers.get('Content-Type') || 'image/jpeg',
+            'Cache-Control': 'public, max-age=2592000, immutable',
+          },
+        });
+        await cache.put(cacheKey, resp.clone());
+        return resp;
+      } catch {
+        return new Response('Invalid URL', { status: 400 });
+      }
+    }
+
+    // 2. GET /api/meta
+    if (pathname === '/api/meta') {
+      const [catRows, statsRow, metaRows] = await Promise.all([
+        env.DB.prepare('SELECT category AS name, COUNT(*) AS count FROM products GROUP BY category ORDER BY count DESC').all(),
+        env.DB.prepare('SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products').first(),
+        env.DB.prepare('SELECT key, value FROM meta').all(),
+      ]);
+
+      const metaMap = {};
+      for (const r of metaRows.results || []) metaMap[r.key] = r.value;
+
+      return json({
+        settings: {
+          storeName: 'الشاطر للأدوات المنزلية',
+          channelUsername: 'kayanelshater',
+          lastSyncAt: metaMap.lastSyncAt || null,
+        },
+        categories: catRows.results || [],
+        allCategories: CATEGORIES.map((c) => c.name).concat(['أخرى']),
+        stats: {
+          totalAll: statsRow?.totalVisible || 0,
+          totalVisible: statsRow?.totalVisible || 0,
+          totalOffers: statsRow?.totalOffers || 0,
+          minPrice: statsRow?.minPrice || 0,
+          maxPrice: statsRow?.maxPrice || 10000,
+        },
+      });
+    }
+
+    // 3. GET /api/products
+    if (pathname === '/api/products') {
+      const conds = [];
+      const binds = [];
+
+      const q = (url.searchParams.get('q') || '').trim();
+      if (q) {
+        conds.push('search_text LIKE ?');
+        binds.push(`%${normalizeArabic(q)}%`);
+      }
+
+      const category = (url.searchParams.get('category') || '').trim();
+      if (category && category !== 'الكل') {
+        conds.push('category = ?');
+        binds.push(category);
+      }
+
+      const fromDate = (url.searchParams.get('fromDate') || '').trim();
+      if (fromDate) {
+        const ms = new Date(`${fromDate}T00:00:00+02:00`).getTime();
+        if (!isNaN(ms)) {
+          conds.push('date_ms >= ?');
+          binds.push(ms);
+        }
+      }
+
+      const toDate = (url.searchParams.get('toDate') || '').trim();
+      if (toDate) {
+        const ms = new Date(`${toDate}T23:59:59.999+02:00`).getTime();
+        if (!isNaN(ms)) {
+          conds.push('date_ms <= ?');
+          binds.push(ms);
+        }
+      }
+
+      const minPrice = url.searchParams.get('minPrice');
+      if (minPrice !== null && minPrice !== '' && !isNaN(Number(minPrice))) {
+        conds.push('price >= ?');
+        binds.push(Number(minPrice));
+      }
+
+      const maxPrice = url.searchParams.get('maxPrice');
+      if (maxPrice !== null && maxPrice !== '' && !isNaN(Number(maxPrice))) {
+        conds.push('price <= ?');
+        binds.push(Number(maxPrice));
+      }
+
+      if (url.searchParams.get('offers') === '1') {
+        conds.push('(is_offer = 1 OR discount_percent > 0)');
+      }
+      if (url.searchParams.get('imported') === '1') {
+        conds.push('is_imported = 1');
+      }
+
+      const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+      const sort = url.searchParams.get('sort') || 'newest';
+      let orderBy = 'message_id DESC';
+      if (sort === 'price_asc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price ASC';
+      if (sort === 'price_desc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price DESC';
+      if (sort === 'discount') orderBy = 'discount_percent DESC, message_id DESC';
+
+      const stmt = env.DB.prepare(`SELECT * FROM products ${where} ORDER BY ${orderBy}`).bind(...binds);
+      const { results } = await stmt.all();
+      const products = (results || []).map(rowToProduct);
+      return json({ total: products.length, products });
+    }
+
+    // 4. POST /api/sync/batch (Cloudflare-native batched Telegram sync, 6 pages per call)
+    if (pathname === '/api/sync/batch' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const mode = body.mode || 'latest';
+      const channel = 'kayanelshater';
+      const fromDate = body.fromDate || null;
+      const toDate = body.toDate || null;
+      const pagesPerBatch = Math.min(8, Math.max(1, Number(body.pagesPerBatch) || 6));
+
+      const fromMs = fromDate ? new Date(`${fromDate}T00:00:00+02:00`).getTime() : null;
+      const toMs = toDate ? new Date(`${toDate}T23:59:59.999+02:00`).getTime() : null;
+
+      let beforeId = body.beforeId ? Number(body.beforeId) : null;
+
+      // Smart jump on first batch
+      if (!beforeId && mode === 'dateRange' && toMs !== null) {
+        const jumpRow = await env.DB.prepare(
+          'SELECT MIN(message_id) AS jumpId FROM products WHERE date_ms > ?'
+        ).bind(toMs).first();
+        if (jumpRow && jumpRow.jumpId) beforeId = Number(jumpRow.jumpId);
+      } else if (!beforeId && mode === 'older') {
+        const minRow = await env.DB.prepare('SELECT MIN(message_id) AS minId FROM products').first();
+        if (minRow && minRow.minId) beforeId = Number(minRow.minId);
+      }
+
+      // Check newest ID for 'latest' stop condition
+      let newestExistingId = null;
+      if (mode === 'latest') {
+        const maxRow = await env.DB.prepare('SELECT MAX(message_id) AS maxId FROM products').first();
+        if (maxRow && maxRow.maxId) newestExistingId = Number(maxRow.maxId);
+      }
+
+      let pagesFetched = 0;
+      let scannedPosts = 0;
+      let matchedInRange = 0;
+      let currentDate = null;
+      let done = false;
+      const toUpsert = [];
+
+      for (let i = 0; i < pagesPerBatch; i++) {
+        const tgUrl = beforeId
+          ? `https://t.me/s/${channel}?before=${beforeId}`
+          : `https://t.me/s/${channel}`;
+        const tgRes = await fetch(tgUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+        });
+        if (!tgRes.ok) {
+          return json({ error: `Telegram HTTP ${tgRes.status}` }, 502);
+        }
+        const html = await tgRes.text();
+        const { posts, nextBeforeId } = parseTelegramHtmlPage(html, channel);
+        pagesFetched++;
+
+        if (posts.length === 0) {
+          done = true;
+          break;
+        }
+
+        let oldestOnPageMs = null;
+        let hitExistingLatest = false;
+
+        for (const p of posts) {
+          scannedPosts++;
+          if (p.dateMs !== null && !isNaN(p.dateMs)) {
+            if (oldestOnPageMs === null || p.dateMs < oldestOnPageMs) {
+              oldestOnPageMs = p.dateMs;
+              currentDate = p.date;
+            }
+          }
+          if (mode === 'latest' && newestExistingId && p.messageId <= newestExistingId) {
+            hitExistingLatest = true;
+          }
+          if (!p.isProduct) continue;
+
+          if (mode === 'dateRange') {
+            if (p.dateMs !== null && !isNaN(p.dateMs)) {
+              if (toMs !== null && p.dateMs > toMs) continue;
+              if (fromMs !== null && p.dateMs < fromMs) continue;
+            }
+            matchedInRange++;
+          }
+          toUpsert.push(p);
+        }
+
+        if (mode === 'dateRange' && fromMs !== null && oldestOnPageMs !== null && oldestOnPageMs < fromMs) {
+          done = true;
+          beforeId = nextBeforeId;
+          break;
+        }
+        if (mode === 'latest' && hitExistingLatest) {
+          done = true;
+          beforeId = nextBeforeId;
+          break;
+        }
+        if (!nextBeforeId || nextBeforeId === beforeId) {
+          done = true;
+          break;
+        }
+        beforeId = nextBeforeId;
+      }
+
+      // Count how many are truly new before upserting
+      let added = 0;
+      let updated = 0;
+      if (toUpsert.length > 0) {
+        const beforeCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+        const stmts = toUpsert.map((p) =>
+          env.DB.prepare(
+            `INSERT INTO products (
+              id, message_id, channel, telegram_url, title, description, search_text,
+              code, price, old_price, discount_percent, category, is_offer, is_imported,
+              remote_images, date, date_ms, views
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              title=excluded.title, description=excluded.description, search_text=excluded.search_text,
+              code=excluded.code, price=excluded.price, old_price=excluded.old_price,
+              discount_percent=excluded.discount_percent, category=excluded.category,
+              is_offer=excluded.is_offer, is_imported=excluded.is_imported,
+              remote_images=excluded.remote_images, date=COALESCE(excluded.date, products.date),
+              date_ms=COALESCE(excluded.date_ms, products.date_ms), views=excluded.views`
+          ).bind(
+            p.id, p.messageId, p.channel, p.telegramUrl, p.title, p.description, p.searchText,
+            p.code, p.price, p.oldPrice, p.discountPercent, p.category, p.isOffer, p.isImported,
+            JSON.stringify(p.remoteImages), p.date, p.dateMs, p.views
+          )
+        );
+        // D1 batch in chunks of 50
+        for (let i = 0; i < stmts.length; i += 50) {
+          await env.DB.batch(stmts.slice(i, i + 50));
+        }
+        const afterCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+        added = Math.max(0, afterCount - beforeCount);
+        updated = Math.max(0, toUpsert.length - added);
+      }
+
+      await env.DB.prepare(
+        `INSERT INTO meta (key, value) VALUES ('lastSyncAt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+      ).bind(new Date().toISOString()).run();
+
+      const totalProducts = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+
+      return json({
+        ok: true,
+        pagesFetched,
+        scannedPosts,
+        matchedInRange,
+        added,
+        updated,
+        currentDate,
+        nextBeforeId: beforeId,
+        done,
+        totalProducts,
+      });
+    }
+
+    // 5. GET /api/export/csv
+    if (pathname === '/api/export/csv') {
+      const { results } = await env.DB.prepare('SELECT * FROM products ORDER BY message_id DESC').all();
+      const headers = ['الكود', 'اسم المنتج', 'القسم', 'السعر', 'قبل الخصم', 'الخصم %', 'عرض', 'مستورد', 'رابط التليجرام', 'التاريخ'];
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const rows = (results || []).map((r) =>
+        [
+          r.code, r.title, r.category, r.price ?? '', r.old_price ?? '',
+          r.discount_percent || '', r.is_offer ? 'نعم' : 'لا',
+          r.is_imported ? 'نعم' : 'لا', r.telegram_url, r.date || '',
+        ].map(esc).join(',')
+      );
+      const csv = '\uFEFF' + [headers.map(esc).join(','), ...rows].join('\r\n');
+      return new Response(csv, {
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="elshater-products.csv"',
+        },
+      });
+    }
+
+    // 6. Static Assets (public/)
+    return env.ASSETS.fetch(request);
+  },
+};

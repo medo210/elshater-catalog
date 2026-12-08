@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "elshater-catalog",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-08",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "elshater-db",
+      "database_id": "c547403d-2a28-41df-93ac-757dd6acde81"
+    }
+  ]
+}

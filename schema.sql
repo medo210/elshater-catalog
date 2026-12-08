@@ -1,0 +1,30 @@
+CREATE TABLE IF NOT EXISTS products (
+  id TEXT PRIMARY KEY,
+  message_id INTEGER NOT NULL,
+  channel TEXT NOT NULL,
+  telegram_url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  search_text TEXT NOT NULL DEFAULT '',
+  code TEXT NOT NULL DEFAULT '',
+  price REAL,
+  old_price REAL,
+  discount_percent INTEGER NOT NULL DEFAULT 0,
+  category TEXT NOT NULL DEFAULT 'أخرى',
+  is_offer INTEGER NOT NULL DEFAULT 0,
+  is_imported INTEGER NOT NULL DEFAULT 0,
+  remote_images TEXT NOT NULL DEFAULT '[]',
+  date TEXT,
+  date_ms INTEGER,
+  views TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_message_id ON products(message_id DESC);
+CREATE INDEX IF NOT EXISTS idx_products_date_ms ON products(date_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
+CREATE INDEX IF NOT EXISTS idx_products_price ON products(price);
+
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
