@@ -110,9 +110,10 @@ function stripEmojisAndDecor(str = '') {
 }
 
 function isGreetingOrFillerLine(line = '') {
-  const norm = normalizeArabic(stripEmojisAndDecor(line));
+  if (/^\s*#/.test(String(line))) return true;
+  const norm = normalizeArabic(stripEmojisAndDecor(line)).replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
   if (!norm) return true;
-  return /^(رمضان\s*كريم|كل\s*عام\s*وانتم\s*بخير|كل\s*سنه\s*وانتم\s*طيبين|جمعه\s*مباركه|صباح\s*الخير|مساء\s*الخير|السلام\s*عليكم|بسم\s*الله|اللهم\s*صل|اهلا\s*بكم|جديدنا|وصل\s*حديثا|عرض\s*خاص|عروض\s*الشاطر|عروض\s*رمضان|تخفيضات|خصومات|متاح\s*الان|متوفر\s*الان)$/.test(norm);
+  return /^(رمضان\s*كريم|كل\s*عام\s*وانتم\s*بخير|كل\s*سنه\s*وانتم\s*طيبين|جمعه\s*مباركه|صباح\s*الخير|مساء\s*الخير|السلام\s*عليكم|بسم\s*الله|اللهم\s*صل|اهلا\s*بكم|جديدنا|وصل\s*حديثا|عرض\s*خاص|عرض\s*الشاطر|عروض\s*الشاطر|عرض\s*اليوم|عروض\s*اليوم|عروض\s*رمضان|الشاطر\s*اسلوب\s*حياه|تخفيضات|خصومات|متاح\s*الان|متوفر\s*الان)$/.test(norm);
 }
 
 function decodeHtmlEntities(str = '') {
@@ -207,10 +208,10 @@ function hasMeaningfulNameOrDesc(title = '', description = '') {
 function extractTitleAndDescription(rawText) {
   const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
   const contentLines = lines.filter((line) => {
+    if (/^\s*#/.test(line)) return false;
     const clean = stripEmojisAndDecor(line);
     if (!clean) return false;
-    if (/^#/.test(clean) && !clean.includes(' ')) return false;
-    if (/^#الشاطر/.test(clean) || /^#عرض_الشاطر/.test(clean)) return false;
+    if (isGreetingOrFillerLine(line)) return false;
     return true;
   });
 
