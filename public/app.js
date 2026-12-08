@@ -697,6 +697,25 @@ async function addPrivateChannelViaBrowser(inputOrKey) {
 
 // ==================== MULTI-CHANNEL LIVE SYNC ====================
 let batchCancelRequested = false;
+let isSyncActive = false;
+let lastLiveRefreshAt = 0;
+
+function refreshCatalogLiveThrottled() {
+  const now = Date.now();
+  if (now - lastLiveRefreshAt < 2500) return;
+  lastLiveRefreshAt = now;
+  fetchMeta().catch(() => {});
+  if (state.view === 'catalog') {
+    fetchProducts(false).catch(() => {});
+  }
+}
+
+window.addEventListener('beforeunload', (e) => {
+  if (isSyncActive) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 
 function formatElapsed(ms = 0) {
   const sec = Math.max(0, Math.floor(ms / 1000));
@@ -835,6 +854,7 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
   }
 
   batchCancelRequested = false;
+  isSyncActive = true;
   const startedAt = Date.now();
   const maxPagesPerChannel = mode === 'dateRange' ? 1000 : mode === 'latest' ? 6 : 20;
 
@@ -899,13 +919,20 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
         }
         try {
           const bridge = await ensureTgBridge();
+          // Fetch already-saved IDs & range once so we skip existing items & jump over already-saved months!
+          const existingInfo = await fetch(`/api/channel-ids?channel=${encodeURIComponent(ch.username)}`)
+            .then((r) => r.json())
+            .catch(() => null);
+
           const res = await bridge.syncPrivateChannel({
             channelKey: ch.username,
             fromDate,
             toDate,
+            existingInfo,
             shouldCancel: () => batchCancelRequested,
             uploadMedia: uploadPrivateMedia,
             importBatch: importPrivateBatch,
+            onBatchUploaded: () => refreshCatalogLiveThrottled(),
             onProgress: (p) => {
               progress.scannedPosts = p.scanned || progress.scannedPosts;
               progress.added = p.added || progress.added;
@@ -967,6 +994,9 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
         beforeId = data.nextBeforeId;
 
         renderSyncStatus(progress);
+        if ((data.added || 0) > 0) {
+          refreshCatalogLiveThrottled();
+        }
         if (data.done || !beforeId) break;
       }
 
@@ -990,6 +1020,7 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
     progress.error = err.message;
     renderSyncStatus(progress);
   } finally {
+    isSyncActive = false;
     clearInterval(ticker);
   }
 }

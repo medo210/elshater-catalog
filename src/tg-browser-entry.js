@@ -177,11 +177,28 @@ async function resolveChannelWithAvatar(inputOrKey) {
   };
 }
 
+async function runPool(items, concurrency, fn) {
+  let idx = 0;
+  const results = new Array(items.length);
+  async function worker() {
+    while (idx < items.length) {
+      const i = idx++;
+      results[i] = await fn(items[i], i);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length || 1) }, () => worker())
+  );
+  return results;
+}
+
 async function syncPrivateChannel({
   channelKey,
   fromDate = null,
   toDate = null,
+  existingInfo = null,
   onProgress = () => {},
+  onBatchUploaded = () => {},
   shouldCancel = () => false,
   uploadMedia,
   importBatch,
@@ -194,116 +211,182 @@ async function syncPrivateChannel({
   const fromMs = fromDate ? new Date(`${fromDate}T00:00:00+02:00`).getTime() : null;
   const toMs = toDate ? new Date(`${toDate}T23:59:59.999+02:00`).getTime() : null;
 
+  const existingIds = new Set(existingInfo?.ids || []);
+  const savedMinId = existingInfo?.minId ? Number(existingInfo.minId) : null;
+  const savedMaxId = existingInfo?.maxId ? Number(existingInfo.maxId) : null;
+  const savedMinDateMs = existingInfo?.minDateMs ? Number(existingInfo.minDateMs) : null;
+
+  // Only upload avatar if channel has no saved products yet (saves 1-2s on repeat syncs)
   let avatarApiUrl = '';
-  try {
-    const avatarBuf = await client.downloadProfilePhoto(ent, { isBig: false });
-    if (avatarBuf && avatarBuf.length > 200) {
-      avatarApiUrl = await uploadMedia(`avatar_${username}.jpg`, new Uint8Array(avatarBuf));
-    }
-  } catch {}
+  if (existingIds.size === 0) {
+    try {
+      const avatarBuf = await client.downloadProfilePhoto(ent, { isBig: false });
+      if (avatarBuf && avatarBuf.length > 200) {
+        avatarApiUrl = await uploadMedia(`avatar_${username}.jpg`, new Uint8Array(avatarBuf));
+      }
+    } catch {}
+  }
 
   const channelMeta = { username, title, avatar: avatarApiUrl, subscribers };
   let scanned = 0;
   let matched = 0;
+  let skippedExisting = 0;
   let totalAdded = 0;
   let totalUpdated = 0;
   let lastTotalProducts = 0;
-  let batch = [];
+  let lastDateIso = null;
+  let pendingCandidates = [];
 
-  for await (const msg of client.iterMessages(ent, { limit: 3000 })) {
-    if (shouldCancel()) break;
-    scanned++;
-    const msgMs = msg.date ? msg.date * 1000 : null;
-    const dateIso = msgMs ? new Date(msgMs).toISOString() : null;
+  async function flushCandidates() {
+    if (pendingCandidates.length === 0) return;
+    const chunk = pendingCandidates;
+    pendingCandidates = [];
 
-    if (msgMs !== null) {
-      if (toMs !== null && msgMs > toMs) continue;
-      if (fromMs !== null && msgMs < fromMs) break;
-    }
-
-    const rawText = msg.message || '';
-    const hasPhoto = Boolean(msg.photo || (msg.media && msg.media.className === 'MessageMediaPhoto'));
-    if (!hasPhoto) {
-      if (scanned % 10 === 0) {
-        onProgress({ scanned, matched, added: totalAdded, updated: totalUpdated, currentDate: dateIso });
+    // Download & upload up to 5 photos in parallel!
+    const prepared = await runPool(chunk, 5, async (item) => {
+      if (shouldCancel()) return null;
+      try {
+        // thumb: 1 or 2 is fast medium-high resolution JPEG (~50-120KB instead of 2MB original)
+        const photoBuf = await client.downloadMedia(item.msg, { thumb: 2 });
+        if (!photoBuf || photoBuf.length < 400) return null;
+        const imgUrl = await uploadMedia(`${username}_${item.msg.id}.jpg`, new Uint8Array(photoBuf));
+        if (!imgUrl) return null;
+        const tgUrl = ent.username
+          ? `https://t.me/${ent.username}/${item.msg.id}`
+          : `https://t.me/c/${rawId}/${item.msg.id}`;
+        return {
+          id: `${username}:${item.msg.id}`,
+          messageId: item.msg.id,
+          channel: username,
+          telegramUrl: tgUrl,
+          title: item.parsed.title,
+          description: item.parsed.description,
+          code: item.parsed.code,
+          cartonQty: item.parsed.cartonQty || '',
+          price: item.parsed.price,
+          oldPrice: item.parsed.oldPrice,
+          discountPercent: item.parsed.discountPercent,
+          category: item.parsed.category,
+          isOffer: item.parsed.isOffer,
+          isImported: item.parsed.isImported,
+          images: [imgUrl],
+          date: item.dateIso,
+          views: item.parsed.views,
+        };
+      } catch {
+        return null;
       }
-      continue;
-    }
-
-    const parsed = parseTelegramPost({
-      messageId: msg.id,
-      channel: username,
-      rawText,
-      photos: ['placeholder'],
-      date: dateIso,
-      views: msg.views ? String(msg.views) : '',
     });
 
-    if (!parsed.isProduct) continue;
-    matched++;
-
-    let imgUrl = '';
-    try {
-      const photoBuf = await client.downloadMedia(msg, { thumb: 2 });
-      if (photoBuf && photoBuf.length > 500) {
-        imgUrl = await uploadMedia(`${username}_${msg.id}.jpg`, new Uint8Array(photoBuf));
-      }
-    } catch {}
-    if (!imgUrl) continue;
-
-    const tgUrl = ent.username
-      ? `https://t.me/${ent.username}/${msg.id}`
-      : `https://t.me/c/${rawId}/${msg.id}`;
-
-    batch.push({
-      id: `${username}:${msg.id}`,
-      messageId: msg.id,
-      channel: username,
-      telegramUrl: tgUrl,
-      title: parsed.title,
-      description: parsed.description,
-      code: parsed.code,
-      cartonQty: parsed.cartonQty || '',
-      price: parsed.price,
-      oldPrice: parsed.oldPrice,
-      discountPercent: parsed.discountPercent,
-      category: parsed.category,
-      isOffer: parsed.isOffer,
-      isImported: parsed.isImported,
-      images: [imgUrl],
-      date: dateIso,
-      views: parsed.views,
-    });
-
-    onProgress({ scanned, matched, added: totalAdded, updated: totalUpdated, currentDate: dateIso });
-
-    if (batch.length >= 10) {
-      const r = await importBatch(channelMeta, batch);
+    const validBatch = prepared.filter(Boolean);
+    if (validBatch.length > 0) {
+      const r = await importBatch(channelMeta, validBatch);
       totalAdded += r.added || 0;
       totalUpdated += r.updated || 0;
       lastTotalProducts = r.totalProducts || lastTotalProducts;
-      batch = [];
       onProgress({
         scanned,
         matched,
         added: totalAdded,
         updated: totalUpdated,
-        currentDate: dateIso,
+        currentDate: lastDateIso,
         totalProducts: lastTotalProducts,
       });
+      if ((r.added || 0) > 0) {
+        onBatchUploaded(r.added);
+      }
     }
   }
 
-  if (batch.length > 0 || (matched === 0 && !shouldCancel())) {
-    const r = await importBatch(channelMeta, batch);
-    totalAdded += r.added || 0;
-    totalUpdated += r.updated || 0;
+  // Helper to iterate a range with smart gap-jumping!
+  async function scanFrom(iterOpts) {
+    let consecutiveExisting = 0;
+    for await (const msg of client.iterMessages(ent, iterOpts)) {
+      if (shouldCancel()) return 'cancelled';
+      scanned++;
+      const msgMs = msg.date ? msg.date * 1000 : null;
+      const dateIso = msgMs ? new Date(msgMs).toISOString() : null;
+      if (dateIso) lastDateIso = dateIso;
+
+      if (msgMs !== null) {
+        if (toMs !== null && msgMs > toMs) continue;
+        if (fromMs !== null && msgMs < fromMs) return 'done';
+      }
+
+      // Skip already-saved messages instantly!
+      if (existingIds.has(msg.id)) {
+        skippedExisting++;
+        consecutiveExisting++;
+        if (scanned % 15 === 0) {
+          onProgress({ scanned, matched, added: totalAdded, updated: totalUpdated, currentDate: dateIso });
+        }
+        // Smart Gap-Skip: if we hit 3+ already-saved messages inside [savedMinId..savedMaxId]
+        if (consecutiveExisting >= 3 && savedMinId && savedMaxId && msg.id <= savedMaxId && msg.id > savedMinId) {
+          await flushCandidates();
+          if (fromMs !== null && savedMinDateMs !== null && fromMs < savedMinDateMs) {
+            return 'jump_to_min'; // Jump straight past the already-saved month!
+          }
+          if (fromMs !== null && savedMinDateMs !== null && fromMs >= savedMinDateMs) {
+            return 'done'; // Entire requested range is already saved!
+          }
+        }
+        continue;
+      }
+      consecutiveExisting = 0;
+
+      const rawText = msg.message || '';
+      const hasPhoto = Boolean(msg.photo || (msg.media && msg.media.className === 'MessageMediaPhoto'));
+      if (!hasPhoto) {
+        if (scanned % 15 === 0) {
+          onProgress({ scanned, matched, added: totalAdded, updated: totalUpdated, currentDate: dateIso });
+        }
+        continue;
+      }
+
+      const parsed = parseTelegramPost({
+        messageId: msg.id,
+        channel: username,
+        rawText,
+        photos: ['placeholder'],
+        date: dateIso,
+        views: msg.views ? String(msg.views) : '',
+      });
+      if (!parsed.isProduct) continue;
+
+      matched++;
+      pendingCandidates.push({ msg, parsed, dateIso });
+
+      if (pendingCandidates.length >= 12) {
+        await flushCandidates();
+      }
+    }
+    return 'done';
+  }
+
+  // Pass 1: start from toDate (Telegram server-side offsetDate jump!)
+  const firstOpts = { limit: 3500 };
+  if (toMs !== null) {
+    firstOpts.offsetDate = Math.floor(toMs / 1000) + 60;
+  }
+  const outcome = await scanFrom(firstOpts);
+  await flushCandidates();
+
+  // Pass 2: if Smart Gap-Skip triggered, jump straight to savedMinId and pull the older missing period!
+  if (outcome === 'jump_to_min' && savedMinId && !shouldCancel()) {
+    await scanFrom({ limit: 3500, offsetId: savedMinId });
+    await flushCandidates();
+  }
+
+  // Ensure channel metadata is saved even if 0 new items
+  if (totalAdded === 0 && totalUpdated === 0 && !shouldCancel()) {
+    const r = await importBatch(channelMeta, []);
     lastTotalProducts = r.totalProducts || lastTotalProducts;
   }
 
   return {
     scanned,
     matched,
+    skippedExisting,
     added: totalAdded,
     updated: totalUpdated,
     totalProducts: lastTotalProducts,

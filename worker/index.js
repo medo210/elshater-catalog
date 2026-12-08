@@ -638,6 +638,25 @@ export default {
       return json({ ok: true, added, updated, totalProducts });
     }
 
+    // 1.4 Fast existing message IDs & saved range lookup for a channel (enables instant skip & smart gap-jump)
+    if (pathname === '/api/channel-ids' && request.method === 'GET') {
+      const ch = (url.searchParams.get('channel') || '').trim().toLowerCase();
+      if (!ch) return json({ ids: [], minId: null, maxId: null, minDateMs: null, maxDateMs: null });
+      const [idRows, rangeRow] = await Promise.all([
+        env.DB.prepare('SELECT message_id FROM products WHERE channel = ?').bind(ch).all(),
+        env.DB.prepare(
+          'SELECT MIN(message_id) AS minId, MAX(message_id) AS maxId, MIN(date_ms) AS minDateMs, MAX(date_ms) AS maxDateMs FROM products WHERE channel = ?'
+        ).bind(ch).first(),
+      ]);
+      return json({
+        ids: (idRows.results || []).map((r) => r.message_id),
+        minId: rangeRow?.minId || null,
+        maxId: rangeRow?.maxId || null,
+        minDateMs: rangeRow?.minDateMs || null,
+        maxDateMs: rangeRow?.maxDateMs || null,
+      });
+    }
+
     // 1.5 CHANNELS CRUD API
     if (pathname === '/api/channels' && request.method === 'GET') {
       await ensureDefaultChannel(env);
@@ -873,6 +892,14 @@ export default {
 
       let beforeId = body.beforeId ? Number(body.beforeId) : null;
 
+      // Load saved range for THIS channel to enable Smart Jump AND Smart Gap-Skip!
+      const savedRange = await env.DB.prepare(
+        'SELECT MIN(message_id) AS minId, MAX(message_id) AS maxId, MIN(date_ms) AS minDateMs, MAX(date_ms) AS maxDateMs FROM products WHERE channel = ?'
+      ).bind(channel).first();
+      const savedMinId = savedRange?.minId ? Number(savedRange.minId) : null;
+      const savedMaxId = savedRange?.maxId ? Number(savedRange.maxId) : null;
+      const savedMinDateMs = savedRange?.minDateMs ? Number(savedRange.minDateMs) : null;
+
       // Smart jump on first batch (scoped strictly to THIS channel!)
       if (!beforeId && mode === 'dateRange' && toMs !== null) {
         const jumpRow = await env.DB.prepare(
@@ -880,20 +907,10 @@ export default {
         ).bind(channel, toMs).first();
         if (jumpRow && jumpRow.jumpId) beforeId = Number(jumpRow.jumpId);
       } else if (!beforeId && mode === 'older') {
-        const minRow = await env.DB.prepare(
-          'SELECT MIN(message_id) AS minId FROM products WHERE channel = ?'
-        ).bind(channel).first();
-        if (minRow && minRow.minId) beforeId = Number(minRow.minId);
+        if (savedMinId) beforeId = savedMinId;
       }
 
-      // Check newest ID for 'latest' stop condition (scoped to THIS channel)
-      let newestExistingId = null;
-      if (mode === 'latest') {
-        const maxRow = await env.DB.prepare(
-          'SELECT MAX(message_id) AS maxId FROM products WHERE channel = ?'
-        ).bind(channel).first();
-        if (maxRow && maxRow.maxId) newestExistingId = Number(maxRow.maxId);
-      }
+      const newestExistingId = mode === 'latest' ? savedMaxId : null;
 
       let pagesFetched = 0;
       let scannedPosts = 0;
@@ -961,7 +978,29 @@ export default {
           done = true;
           break;
         }
-        beforeId = nextBeforeId;
+
+        // Smart Gap-Skip: if we entered the already-saved contiguous range [savedMinId..savedMaxId]
+        // and still need older dates (fromMs < savedMinDateMs), jump straight to savedMinId!
+        if (
+          mode === 'dateRange' &&
+          savedMinId &&
+          savedMaxId &&
+          nextBeforeId <= savedMaxId &&
+          nextBeforeId > savedMinId
+        ) {
+          if (fromMs !== null && savedMinDateMs !== null && fromMs < savedMinDateMs) {
+            beforeId = savedMinId;
+          } else if (fromMs !== null && savedMinDateMs !== null && fromMs >= savedMinDateMs) {
+            // Entire requested range is already inside our saved block!
+            done = true;
+            beforeId = savedMinId;
+            break;
+          } else {
+            beforeId = nextBeforeId;
+          }
+        } else {
+          beforeId = nextBeforeId;
+        }
       }
 
       // Count how many are truly new before upserting
