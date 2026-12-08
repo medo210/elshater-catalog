@@ -1,11 +1,14 @@
 const PAGE_SIZE = 15;
 
 const state = {
+  view: 'catalog', // 'catalog' | 'channels'
   meta: null,
+  channels: [],
   products: [],
   currentPage: 1,
   activePreset: 'all',
   filters: {
+    channel: 'all',
     q: '',
     category: 'الكل',
     fromDate: '',
@@ -100,7 +103,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2800);
 }
 
 function debounce(fn, ms = 250) {
@@ -109,6 +112,10 @@ function debounce(fn, ms = 250) {
     clearTimeout(t);
     t = setTimeout(() => fn(...args), ms);
   };
+}
+
+function getChannelByUsername(username) {
+  return state.channels.find((c) => c.username === username) || null;
 }
 
 async function copyCode(code, btnEl) {
@@ -137,14 +144,22 @@ async function copyCode(code, btnEl) {
 
 // ==================== API ====================
 async function fetchMeta() {
-  const res = await fetch('/api/meta');
+  const params = new URLSearchParams();
+  if (state.filters.channel && state.filters.channel !== 'all') {
+    params.set('channel', state.filters.channel);
+  }
+  const qs = params.toString();
+  const res = await fetch(`/api/meta${qs ? `?${qs}` : ''}`);
   state.meta = await res.json();
+  state.channels = state.meta.channels || [];
   renderMeta();
+  if (state.view === 'channels') renderChannelsPage();
 }
 
 async function fetchProducts(resetPage = true) {
   const params = new URLSearchParams();
   const f = state.filters;
+  if (f.channel && f.channel !== 'all') params.set('channel', f.channel);
   if (f.q) params.set('q', f.q);
   if (f.category && f.category !== 'الكل') params.set('category', f.category);
   if (f.fromDate) params.set('fromDate', f.fromDate);
@@ -164,31 +179,53 @@ async function fetchProducts(resetPage = true) {
   updateResetButton();
 }
 
-// ==================== RENDER ====================
+// ==================== RENDER META & CHANNEL FILTER ====================
 function renderMeta() {
   if (!state.meta) return;
-  const { settings, categories, stats } = state.meta;
+  const { settings, categories, stats, channels = [] } = state.meta;
 
-  const headerName = $('#headerStoreName');
-  if (headerName) headerName.textContent = settings.storeName || 'الشاطر للأدوات المنزلية';
+  $('#channelsCountBadge').textContent = channels.length;
+
   $('#lastSyncText').innerHTML = settings.lastSyncAt
     ? `<span class="meta-pill-group">
          <span class="meta-pill subtle">🕒 آخر تحديث: ${escapeHtml(formatFullDate(settings.lastSyncAt))}</span>
-         <span class="meta-pill gold">🗂️ إجمالي القناة: ${Number(stats.totalVisible || 0).toLocaleString('en-US')} منتج</span>
+         <span class="meta-pill gold">🗂️ إجمالي القنوات: ${Number(stats.totalAll || stats.totalVisible || 0).toLocaleString('en-US')} منتج</span>
        </span>`
     : '';
 
+  // Channel filter pills
+  const chRow = $('#channelFilterPills');
+  const allChBtn = `
+    <button class="ch-filter-pill ${state.filters.channel === 'all' ? 'active' : ''}" data-ch="all">
+      📢 كل القنوات
+      <span class="count">${Number(stats.totalAll || stats.totalVisible || 0).toLocaleString('en-US')}</span>
+    </button>
+  `;
+  const chBtns = channels
+    .map(
+      (c) => `
+      <button class="ch-filter-pill ${state.filters.channel === c.username ? 'active' : ''}" data-ch="${escapeHtml(c.username)}">
+        ${c.avatarUrl ? `<img src="${escapeHtml(c.avatarUrl)}" alt="" />` : '📡'}
+        <span>${escapeHtml(c.title)}</span>
+        <span class="count">${Number(c.productCount || 0).toLocaleString('en-US')}</span>
+      </button>
+    `
+    )
+    .join('');
+  chRow.innerHTML = allChBtn + chBtns;
+
+  // Category pills
   const pillsWrap = $('#categoryPills');
   const allBtn = `
     <button class="cat-pill ${state.filters.category === 'الكل' ? 'active' : ''}" data-cat="الكل">
-      الكل <span class="count">${stats.totalVisible}</span>
+      الكل <span class="count">${Number(stats.totalVisible || 0).toLocaleString('en-US')}</span>
     </button>
   `;
   const catBtns = categories
     .map(
       (c) => `
       <button class="cat-pill ${state.filters.category === c.name ? 'active' : ''}" data-cat="${escapeHtml(c.name)}">
-        ${escapeHtml(c.name)} <span class="count">${c.count}</span>
+        ${escapeHtml(c.name)} <span class="count">${Number(c.count || 0).toLocaleString('en-US')}</span>
       </button>
     `
     )
@@ -196,6 +233,61 @@ function renderMeta() {
   pillsWrap.innerHTML = allBtn + catBtns;
 }
 
+// ==================== CHANNELS MANAGEMENT PAGE ====================
+function renderChannelsPage() {
+  const grid = $('#channelsGrid');
+  if (state.channels.length === 0) {
+    grid.innerHTML = `<div class="empty-state">لا توجد قنوات مضافة بعد — أضف رابط أول قناة تليجرام فوق</div>`;
+    return;
+  }
+
+  grid.innerHTML = state.channels
+    .map((c) => {
+      const avatarHtml = c.avatarUrl
+        ? `<img src="${escapeHtml(c.avatarUrl)}" class="channel-avatar" alt="${escapeHtml(c.title)}" />`
+        : `<div class="channel-avatar-fallback">${escapeHtml((c.title || 'T')[0])}</div>`;
+      return `
+        <div class="channel-card ${c.enabled ? '' : 'disabled'}">
+          <div class="channel-card-top">
+            ${avatarHtml}
+            <div class="channel-info">
+              <h3>${escapeHtml(c.title)}</h3>
+              <a href="${escapeHtml(c.telegramUrl)}" target="_blank" rel="noopener" class="channel-handle" dir="ltr">@${escapeHtml(c.username)} ↗</a>
+            </div>
+          </div>
+
+          <div class="channel-stats-row">
+            <span class="meta-pill gold">📦 ${Number(c.productCount || 0).toLocaleString('en-US')} منتج</span>
+            ${c.subscribers ? `<span class="meta-pill subtle">👥 ${escapeHtml(c.subscribers)}</span>` : ''}
+            <span class="meta-pill subtle">🕒 ${c.lastSyncAt ? escapeHtml(formatFullDate(c.lastSyncAt)) : 'لم يتم السحب بعد'}</span>
+          </div>
+
+          <div class="channel-card-actions">
+            <button class="btn btn-gold btn-sm" data-ch-sync="${escapeHtml(c.username)}">🔄 سحب منتجاتها</button>
+            <button class="btn btn-primary btn-sm" data-ch-view="${escapeHtml(c.username)}">👁️ عرض منتجاتها</button>
+            <button class="btn btn-outline btn-sm" data-ch-toggle="${escapeHtml(c.username)}">
+              ${c.enabled ? '✓ مفعّلة' : '⏸️ متوقفة'}
+            </button>
+            <button class="btn btn-outline btn-sm" data-ch-refresh="${escapeHtml(c.username)}" title="تحديث الاسم والصورة من التليجرام">🖼️ تحديث</button>
+            <button class="btn btn-outline btn-sm" style="color:#DC2626;" data-ch-delete="${escapeHtml(c.username)}">🗑️</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function setView(view) {
+  state.view = view;
+  const isChannels = view === 'channels';
+  $('#channelsView').classList.toggle('hidden', !isChannels);
+  $('#catalogView').classList.toggle('hidden', isChannels);
+  if (isChannels) {
+    renderChannelsPage();
+  }
+}
+
+// ==================== RENDER PRODUCTS ====================
 function renderProducts() {
   const grid = $('#productsGrid');
   const total = state.products.length;
@@ -211,7 +303,7 @@ function renderProducts() {
     grid.innerHTML = `
       <div class="empty-state">
         <h3>لا توجد منتجات في هذه الفترة أو الفلتر 🔎</h3>
-        <p style="margin-top:6px;">لو اخترت تاريخ أقدم، اضغط على زرار <strong>"📡 سحب هذه الفترة من التليجرام"</strong> فوق عشان نسحب منتجاتها من القناة.</p>
+        <p style="margin-top:6px;">لو اخترت قناة جديدة أو تاريخ أقدم، اضغط على زرار <strong>"📡 سحب هذه الفترة"</strong> أو <strong>"🔄 تحديث الجديد"</strong> فوق عشان نسحب منتجاتها من التليجرام.</p>
       </div>
     `;
     return;
@@ -224,11 +316,14 @@ function renderProducts() {
     </span>
   `;
 
+  const showChannelTag = state.channels.length > 1;
+
   grid.innerHTML = pageItems
     .map((p) => {
       const img = p.displayImages[0] || '';
       const hasDiscount = p.effectiveDiscountPercent > 0;
       const dateStr = formatShortDate(p.date);
+      const ch = getChannelByUsername(p.channel);
 
       return `
         <article class="product-card">
@@ -250,6 +345,14 @@ function renderProducts() {
                   : ''
               }
             </div>
+            ${
+              showChannelTag && ch
+                ? `<div class="card-channel-tag">
+                     ${ch.avatarUrl ? `<img src="${escapeHtml(ch.avatarUrl)}" alt="" />` : '📢'}
+                     <span>${escapeHtml(ch.title)}</span>
+                   </div>`
+                : ''
+            }
             <h3 class="product-title" data-open-detail="${escapeHtml(p.id)}">${escapeHtml(p.effectiveTitle)}</h3>
             <div class="product-footer-row">
               <div class="price-wrap">
@@ -284,8 +387,6 @@ function renderPagination() {
 
   wrap.classList.remove('hidden');
   const cur = state.currentPage;
-
-  // Build visible page list (shows up to 9 pages directly, or smart window with first/last)
   const pages = [];
   if (totalPages <= 10) {
     for (let i = 1; i <= totalPages; i++) pages.push(i);
@@ -304,20 +405,17 @@ function renderPagination() {
 
   let html = `<button class="page-btn" data-page="${cur - 1}" ${cur === 1 ? 'disabled' : ''}>السابق</button>`;
   for (const p of pages) {
-    if (p === '...') {
-      html += `<span class="page-ellipsis">...</span>`;
-    } else {
-      html += `<button class="page-btn ${p === cur ? 'active' : ''}" data-page="${p}">${p}</button>`;
-    }
+    if (p === '...') html += `<span class="page-ellipsis">...</span>`;
+    else html += `<button class="page-btn ${p === cur ? 'active' : ''}" data-page="${p}">${p}</button>`;
   }
   html += `<button class="page-btn" data-page="${cur + 1}" ${cur === totalPages ? 'disabled' : ''}>التالي</button>`;
-
   wrap.innerHTML = html;
 }
 
 function updateResetButton() {
   const f = state.filters;
   const dirty =
+    f.channel !== 'all' ||
     f.q ||
     f.category !== 'الكل' ||
     f.fromDate ||
@@ -330,7 +428,7 @@ function updateResetButton() {
   $('#resetFiltersBtn').classList.toggle('hidden', !dirty);
 }
 
-// ==================== IMAGE LIGHTBOX ====================
+// ==================== IMAGE LIGHTBOX & DETAIL MODAL ====================
 function openLightbox(src, title = '') {
   if (!src) return;
   $('#lightboxImg').src = src;
@@ -342,11 +440,11 @@ function closeLightbox() {
   $('#imageLightbox').classList.add('hidden');
 }
 
-// ==================== PRODUCT DETAIL MODAL ====================
 function openProductModal(id) {
   const p = state.products.find((x) => x.id === id);
   if (!p) return;
 
+  const ch = getChannelByUsername(p.channel);
   const imgs = p.displayImages.length ? p.displayImages : [''];
   const thumbsHtml =
     imgs.length > 1
@@ -373,7 +471,10 @@ function openProductModal(id) {
         }
       </div>
       <h2>${escapeHtml(p.effectiveTitle)}</h2>
-      <div class="small muted">📅 تاريخ الرسالة: <strong>${formatFullDate(p.date)}</strong></div>
+      <div class="small muted">
+        ${ch ? `📢 القناة: <strong>${escapeHtml(ch.title)}</strong> • ` : ''}
+        📅 تاريخ الرسالة: <strong>${formatFullDate(p.date)}</strong>
+      </div>
       <div class="detail-price-box">
         <span class="price-current">${formatPrice(p.effectivePrice)}</span>
         ${p.effectiveOldPrice ? `<span class="price-old">${formatPrice(p.effectiveOldPrice)}</span>` : ''}
@@ -406,8 +507,7 @@ function openProductModal(id) {
   });
 }
 
-// ==================== LIVE SYNC WITH PROGRESS ====================
-let syncPollTimer = null;
+// ==================== MULTI-CHANNEL LIVE SYNC ====================
 let batchCancelRequested = false;
 
 function formatElapsed(ms = 0) {
@@ -419,9 +519,6 @@ function formatElapsed(ms = 0) {
 
 function computeProgressPercent(s) {
   if (!s.running) return 100;
-  if (s.phase === 'images' && s.imagesTotal > 0) {
-    return Math.min(99, Math.max(5, Math.round((s.imagesDone / s.imagesTotal) * 100)));
-  }
   if (s.mode === 'dateRange' && s.fromDate && s.currentDate) {
     const startMs = new Date(`${s.toDate || toInputDate(new Date())}T23:59:59+02:00`).getTime();
     const endMs = new Date(`${s.fromDate}T00:00:00+02:00`).getTime();
@@ -431,8 +528,8 @@ function computeProgressPercent(s) {
       return Math.min(95, Math.max(5, pct));
     }
   }
-  if (s.maxPages > 0 && s.pagesFetched > 0) {
-    return Math.min(92, Math.max(6, Math.round((s.pagesFetched / s.maxPages) * 100)));
+  if (s.totalChannels > 1) {
+    return Math.min(95, Math.max(8, Math.round(((s.channelIndex + 0.35) / s.totalChannels) * 100)));
   }
   return null;
 }
@@ -453,16 +550,7 @@ function renderSyncStatus(s) {
   btnLatest.disabled = Boolean(s.running);
   btnRange.disabled = Boolean(s.running);
 
-  const phaseLabels = {
-    fetching: '📡 جاري فحص رسائل القناة',
-    images: '🖼️ جاري تحميل وحفظ الصور',
-    saving: '💾 جاري حفظ قاعدة البيانات',
-    done: '✅ اكتمل السحب بنجاح',
-    cancelled: '⏹️ تم إيقاف السحب وحفظ البيانات',
-    error: '❌ حدث خطأ أثناء السحب',
-  };
-
-  const titleText = phaseLabels[s.phase] || s.message;
+  const curCh = s.currentChannel;
   const pct = computeProgressPercent(s);
   const reachedDateStr = s.currentDate ? formatShortDate(s.currentDate) : '—';
   const rangeLabel =
@@ -470,12 +558,44 @@ function renderSyncStatus(s) {
       ? `(${s.fromDate || 'البداية'} ← ${s.toDate || 'اليوم'})`
       : '';
 
+  let titleHtml = '';
+  if (s.running && curCh) {
+    titleHtml = `
+      <span class="sync-spinner"></span>
+      ${curCh.avatarUrl ? `<img src="${escapeHtml(curCh.avatarUrl)}" class="sync-channel-avatar" alt="" />` : ''}
+      <span>جاري السحب من: <strong>${escapeHtml(curCh.title)}</strong> ${
+      s.totalChannels > 1 ? `(قناة ${s.channelIndex + 1} من ${s.totalChannels})` : ''
+    } ${escapeHtml(rangeLabel)}</span>
+    `;
+  } else if (s.phase === 'done') {
+    titleHtml = `✅ اكتمل السحب بنجاح ${escapeHtml(rangeLabel)}`;
+  } else if (s.phase === 'cancelled') {
+    titleHtml = `⏹️ تم إيقاف السحب وحفظ البيانات ${escapeHtml(rangeLabel)}`;
+  } else {
+    titleHtml = `❌ حدث خطأ أثناء السحب`;
+  }
+
+  const perChannelHtml =
+    s.channelLogs && s.channelLogs.length > 0
+      ? `<div class="sync-channels-summary">${s.channelLogs
+          .map((cl) => {
+            const icon = cl.status === 'done' ? '✅' : cl.status === 'running' ? '⏳' : cl.status === 'error' ? '❌' : '🕒';
+            const cls = cl.status === 'done' ? 'done' : cl.status === 'running' ? 'active' : '';
+            return `
+              <span class="sync-ch-chip ${cls}">
+                ${cl.avatarUrl ? `<img src="${escapeHtml(cl.avatarUrl)}" alt="" />` : ''}
+                <span>${icon} ${escapeHtml(cl.title)}:</span>
+                <strong>+${cl.added} جديد</strong>
+                ${cl.matchedInRange > 0 ? `<span>(${cl.matchedInRange} بالفترة)</span>` : ''}
+              </span>
+            `;
+          })
+          .join('')}</div>`
+      : '';
+
   box.innerHTML = `
     <div class="sync-head-row">
-      <div class="sync-title">
-        ${s.running ? '<span class="sync-spinner"></span>' : ''}
-        <span>${escapeHtml(titleText)} ${escapeHtml(rangeLabel)}</span>
-      </div>
+      <div class="sync-title">${titleHtml}</div>
       <div class="sync-right-controls">
         <span class="sync-timer" title="الوقت المنقضي">⏱️ ${formatElapsed(s.elapsedMs)}</span>
         ${s.running ? '<button type="button" class="btn-stop" id="cancelSyncBtn">⏹ إيقاف وحفظ</button>' : ''}
@@ -490,79 +610,71 @@ function renderSyncStatus(s) {
       <span class="sync-stat-pill">📄 الصفحات: <strong>${s.pagesFetched || 0}</strong></span>
       <span class="sync-stat-pill">🔍 رسائل مفحوصة: <strong>${s.scannedPosts || 0}</strong></span>
       <span class="sync-stat-pill">📅 وصلنا لتاريخ: <strong>${reachedDateStr}</strong></span>
-      ${
-        s.mode === 'dateRange'
-          ? `<span class="sync-stat-pill">📦 في الفترة: <strong>${s.matchedInRange || 0}</strong></span>`
-          : ''
-      }
-      <span class="sync-stat-pill">✨ جديد: <strong>${s.added || 0}</strong> • محدّث: <strong>${s.updated || 0}</strong></span>
-      ${
-        s.imagesTotal > 0
-          ? `<span class="sync-stat-pill">🖼️ الصور: <strong>${s.imagesDone || 0} / ${s.imagesTotal}</strong></span>`
-          : ''
-      }
-      <span class="sync-stat-pill">🗂️ الإجمالي بالموقع: <strong>${s.totalProducts || 0}</strong></span>
+      <span class="sync-stat-pill">✨ إجمالي الجديد: <strong>${s.added || 0}</strong> • محدّث: <strong>${s.updated || 0}</strong></span>
+      <span class="sync-stat-pill">🗂️ الإجمالي بالموقع: <strong>${Number(s.totalProducts || 0).toLocaleString('en-US')}</strong></span>
     </div>
 
-    ${s.message && s.running ? `<div class="small" style="opacity:0.85;">${escapeHtml(s.message)}</div>` : ''}
+    ${perChannelHtml}
     ${s.error ? `<div class="small" style="color:#FCA5A5;">${escapeHtml(s.error)}</div>` : ''}
   `;
 
   const cancelBtn = $('#cancelSyncBtn');
   if (cancelBtn) {
-    cancelBtn.addEventListener('click', async () => {
+    cancelBtn.addEventListener('click', () => {
       cancelBtn.disabled = true;
       cancelBtn.textContent = 'جاري الإيقاف...';
       batchCancelRequested = true;
-      fetch('/api/sync/cancel', { method: 'POST' }).catch(() => {});
     });
   }
 }
 
-async function pollSyncStatus(wasRunning = true) {
-  try {
-    const res = await fetch('/api/sync/status');
-    if (!res.ok) return; // On Cloudflare Workers, /api/sync/status doesn't exist (uses batched sync)
-    const s = await res.json();
-    if (s.running) {
-      renderSyncStatus(s);
-      clearTimeout(syncPollTimer);
-      syncPollTimer = setTimeout(() => pollSyncStatus(true), 550);
-    } else if (wasRunning && s.phase !== 'idle') {
-      renderSyncStatus(s);
-      if (s.phase === 'done' || s.phase === 'cancelled') {
-        showToast(`تم السحب! جديد: ${s.added || 0} منتج ✓`);
-        await fetchMeta();
-        await fetchProducts(true);
-      }
-    }
-  } catch {}
-}
+async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyChannel = null }) {
+  // Determine which channels to sync
+  let targetChannels = [];
+  if (onlyChannel) {
+    const ch = getChannelByUsername(onlyChannel);
+    targetChannels = ch ? [ch] : [{ username: onlyChannel, title: onlyChannel, avatarUrl: '' }];
+  } else if (state.filters.channel !== 'all') {
+    const ch = getChannelByUsername(state.filters.channel);
+    targetChannels = ch ? [ch] : [];
+  } else {
+    targetChannels = state.channels.filter((c) => c.enabled);
+  }
 
-async function runBatchedSync(payload) {
+  if (targetChannels.length === 0) {
+    showToast('لا توجد قنوات مفعّلة للسحب — فعّل قناة من صفحة القنوات أولاً');
+    return;
+  }
+
   batchCancelRequested = false;
   const startedAt = Date.now();
-  const maxPages = payload.mode === 'dateRange' ? 1000 : payload.mode === 'latest' ? 6 : 20;
-  let beforeId = null;
+  const maxPagesPerChannel = mode === 'dateRange' ? 1000 : mode === 'latest' ? 6 : 20;
 
   const progress = {
     running: true,
     phase: 'fetching',
-    mode: payload.mode,
-    fromDate: payload.fromDate || null,
-    toDate: payload.toDate || null,
-    maxPages,
+    mode,
+    fromDate,
+    toDate,
+    totalChannels: targetChannels.length,
+    channelIndex: 0,
+    currentChannel: targetChannels[0],
+    channelLogs: targetChannels.map((c) => ({
+      username: c.username,
+      title: c.title,
+      avatarUrl: c.avatarUrl || '',
+      status: 'waiting',
+      added: 0,
+      updated: 0,
+      matchedInRange: 0,
+    })),
     pagesFetched: 0,
     scannedPosts: 0,
-    matchedInRange: 0,
     added: 0,
     updated: 0,
     currentDate: null,
-    imagesDone: 0,
-    imagesTotal: 0,
-    totalProducts: state.meta?.stats?.totalVisible || 0,
+    totalProducts: state.meta?.stats?.totalAll || 0,
     elapsedMs: 0,
-    message: 'جاري الاتصال بقناة التليجرام...',
     error: null,
   };
 
@@ -575,40 +687,66 @@ async function runBatchedSync(payload) {
   }, 500);
 
   try {
-    while (progress.pagesFetched < maxPages && !batchCancelRequested) {
-      const res = await fetch('/api/sync/batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: payload.mode,
-          fromDate: payload.fromDate || null,
-          toDate: payload.toDate || null,
-          beforeId,
-          pagesPerBatch: 6,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'فشل السحب');
-
-      progress.pagesFetched += data.pagesFetched || 0;
-      progress.scannedPosts += data.scannedPosts || 0;
-      progress.matchedInRange += data.matchedInRange || 0;
-      progress.added += data.added || 0;
-      progress.updated += data.updated || 0;
-      if (data.currentDate) progress.currentDate = data.currentDate;
-      progress.totalProducts = data.totalProducts ?? progress.totalProducts;
-      progress.elapsedMs = Date.now() - startedAt;
-      progress.message = `جاري فحص صفحة ${progress.pagesFetched} من التليجرام...`;
-      beforeId = data.nextBeforeId;
-
+    for (let idx = 0; idx < targetChannels.length; idx++) {
+      if (batchCancelRequested) break;
+      const ch = targetChannels[idx];
+      const chLog = progress.channelLogs[idx];
+      chLog.status = 'running';
+      progress.channelIndex = idx;
+      progress.currentChannel = ch;
+      progress.currentDate = null;
       renderSyncStatus(progress);
-      if (data.done || !beforeId) break;
+
+      let beforeId = null;
+      let chPages = 0;
+
+      while (chPages < maxPagesPerChannel && !batchCancelRequested) {
+        const res = await fetch('/api/sync/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            channel: ch.username,
+            fromDate,
+            toDate,
+            beforeId,
+            pagesPerBatch: 6,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          chLog.status = 'error';
+          progress.error = `خطأ في قناة ${ch.title}: ${data.error || 'فشل السحب'}`;
+          renderSyncStatus(progress);
+          break;
+        }
+
+        chPages += data.pagesFetched || 0;
+        progress.pagesFetched += data.pagesFetched || 0;
+        progress.scannedPosts += data.scannedPosts || 0;
+        progress.added += data.added || 0;
+        progress.updated += data.updated || 0;
+        chLog.added += data.added || 0;
+        chLog.updated += data.updated || 0;
+        chLog.matchedInRange += data.matchedInRange || 0;
+        if (data.currentDate) progress.currentDate = data.currentDate;
+        progress.totalProducts = data.totalProducts ?? progress.totalProducts;
+        progress.elapsedMs = Date.now() - startedAt;
+        beforeId = data.nextBeforeId;
+
+        renderSyncStatus(progress);
+        if (data.done || !beforeId) break;
+      }
+
+      if (chLog.status !== 'error') {
+        chLog.status = batchCancelRequested ? 'waiting' : 'done';
+      }
+      renderSyncStatus(progress);
     }
 
     progress.running = false;
     progress.elapsedMs = Date.now() - startedAt;
     progress.phase = batchCancelRequested ? 'cancelled' : 'done';
-    progress.message = batchCancelRequested ? 'تم إيقاف السحب وحفظ البيانات.' : 'اكتمل السحب بنجاح!';
     renderSyncStatus(progress);
     showToast(`تم السحب! جديد: ${progress.added} منتج ✓`);
     await fetchMeta();
@@ -624,29 +762,6 @@ async function runBatchedSync(payload) {
   }
 }
 
-async function runSync(payload) {
-  try {
-    // Try local Express /api/sync first; if 404/405 (Cloudflare Worker), use batched sync!
-    const res = await fetch('/api/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.status === 404 || res.status === 405) {
-      await runBatchedSync(payload);
-      return;
-    }
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || 'فشل بدء السحب');
-      return;
-    }
-    pollSyncStatus(true);
-  } catch {
-    await runBatchedSync(payload);
-  }
-}
-
 // ==================== EVENTS ====================
 function applyPreset(preset) {
   state.activePreset = preset;
@@ -656,10 +771,128 @@ function applyPreset(preset) {
   state.filters.toDate = toDate;
   $('#fromDateInput').value = fromDate;
   $('#toDateInput').value = toDate;
-  fetchProducts(true);
+  if (state.view === 'catalog') fetchProducts(true);
 }
 
 function bindEvents() {
+  // Toggle Channels Page
+  $('#toggleChannelsBtn').addEventListener('click', () => {
+    setView(state.view === 'channels' ? 'catalog' : 'channels');
+  });
+  $('#backToCatalogBtn').addEventListener('click', () => setView('catalog'));
+
+  // Add Channel Form
+  $('#addChannelForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('#channelUrlInput').value.trim();
+    const errBox = $('#addChannelError');
+    const submitBtn = $('#addChannelSubmitBtn');
+    errBox.classList.add('hidden');
+    submitBtn.disabled = true;
+    submitBtn.textContent = '⏳ جاري جلب بيانات القناة...';
+
+    try {
+      const res = await fetch('/api/channels', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'فشل إضافة القناة');
+      $('#channelUrlInput').value = '';
+      showToast(`تمت إضافة قناة "${data.channel.title}" بنجاح ✅`);
+      await fetchMeta();
+      renderChannelsPage();
+    } catch (err) {
+      errBox.textContent = `❌ ${err.message}`;
+      errBox.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '➕ إضافة القناة';
+    }
+  });
+
+  // Channels Grid Actions
+  $('#channelsGrid').addEventListener('click', async (e) => {
+    const syncBtn = e.target.closest('[data-ch-sync]');
+    if (syncBtn) {
+      const username = syncBtn.dataset.chSync;
+      const fromDate = $('#fromDateInput').value || null;
+      const toDate = $('#toDateInput').value || null;
+      const mode = fromDate || toDate ? 'dateRange' : 'latest';
+      runMultiChannelSync({ mode, fromDate, toDate, onlyChannel: username });
+      return;
+    }
+
+    const viewBtn = e.target.closest('[data-ch-view]');
+    if (viewBtn) {
+      state.filters.channel = viewBtn.dataset.chView;
+      state.filters.category = 'الكل';
+      setView('catalog');
+      await fetchMeta();
+      await fetchProducts(true);
+      return;
+    }
+
+    const toggleBtn = e.target.closest('[data-ch-toggle]');
+    if (toggleBtn) {
+      const username = toggleBtn.dataset.chToggle;
+      const ch = getChannelByUsername(username);
+      if (!ch) return;
+      await fetch(`/api/channels/${encodeURIComponent(username)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: !ch.enabled }),
+      });
+      await fetchMeta();
+      renderChannelsPage();
+      return;
+    }
+
+    const refreshBtn = e.target.closest('[data-ch-refresh]');
+    if (refreshBtn) {
+      const username = refreshBtn.dataset.chRefresh;
+      refreshBtn.disabled = true;
+      await fetch(`/api/channels/${encodeURIComponent(username)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh: true }),
+      });
+      showToast('تم تحديث اسم وصورة القناة ✓');
+      await fetchMeta();
+      renderChannelsPage();
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-ch-delete]');
+    if (delBtn) {
+      const username = delBtn.dataset.chDelete;
+      const ch = getChannelByUsername(username);
+      const delProds = confirm(
+        `هل تريد حذف قناة "${ch?.title || username}"؟\nاضغط OK لحذف القناة مع منتجاتها، أو Cancel للإلغاء.`
+      );
+      if (!delProds) return;
+      await fetch(`/api/channels/${encodeURIComponent(username)}?deleteProducts=1`, {
+        method: 'DELETE',
+      });
+      if (state.filters.channel === username) state.filters.channel = 'all';
+      showToast('تم حذف القناة ومنتجاتها');
+      await fetchMeta();
+      renderChannelsPage();
+      await fetchProducts(true);
+    }
+  });
+
+  // Channel Filter Pills in Catalog
+  $('#channelFilterPills').addEventListener('click', async (e) => {
+    const btn = e.target.closest('.ch-filter-pill');
+    if (!btn) return;
+    state.filters.channel = btn.dataset.ch;
+    state.filters.category = 'الكل';
+    await fetchMeta();
+    await fetchProducts(true);
+  });
+
   // Search
   $('#globalSearch').addEventListener(
     'input',
@@ -687,25 +920,25 @@ function bindEvents() {
     $$('.preset-btn').forEach((b) => b.classList.remove('active'));
     state.filters.fromDate = $('#fromDateInput').value;
     state.filters.toDate = $('#toDateInput').value;
-    fetchProducts(true);
+    if (state.view === 'catalog') fetchProducts(true);
   };
   $('#fromDateInput').addEventListener('change', onDateInput);
   $('#toDateInput').addEventListener('change', onDateInput);
 
   // Sync latest
   $('#syncLatestBtn').addEventListener('click', () => {
-    runSync({ mode: 'latest', targetCount: 80 });
+    runMultiChannelSync({ mode: 'latest' });
   });
 
   // Sync by selected date range
   $('#syncRangeBtn').addEventListener('click', () => {
-    const fromDate = $('#fromDateInput').value;
-    const toDate = $('#toDateInput').value;
+    const fromDate = $('#fromDateInput').value || null;
+    const toDate = $('#toDateInput').value || null;
     if (!fromDate && !toDate) {
-      runSync({ mode: 'older', targetCount: 120 });
+      runMultiChannelSync({ mode: 'older' });
       return;
     }
-    runSync({ mode: 'dateRange', fromDate: fromDate || null, toDate: toDate || null });
+    runMultiChannelSync({ mode: 'dateRange', fromDate, toDate });
   });
 
   // Category pills
@@ -739,8 +972,9 @@ function bindEvents() {
     fetchProducts(true);
   });
 
-  $('#resetFiltersBtn').addEventListener('click', () => {
+  $('#resetFiltersBtn').addEventListener('click', async () => {
     state.filters = {
+      channel: 'all',
       q: '',
       category: 'الكل',
       fromDate: '',
@@ -762,11 +996,11 @@ function bindEvents() {
     $('#offersOnlyCheck').checked = false;
     $('#importedOnlyCheck').checked = false;
     $('#sortSelect').value = 'newest';
-    renderMeta();
-    fetchProducts(true);
+    await fetchMeta();
+    await fetchProducts(true);
   });
 
-  // Product grid click delegation (copy code, zoom image, OR open detail modal)
+  // Product grid click delegation
   $('#productsGrid').addEventListener('click', (e) => {
     const copyBtn = e.target.closest('[data-copy-code]');
     if (copyBtn) {
@@ -785,10 +1019,14 @@ function bindEvents() {
     }
   });
 
-  // Lightbox close
+  // Lightbox & Modal close
   $('#closeLightbox').addEventListener('click', closeLightbox);
   $('#imageLightbox').addEventListener('click', (e) => {
     if (e.target.id === 'imageLightbox') closeLightbox();
+  });
+  $('#closeProductModal').addEventListener('click', () => $('#productModal').classList.add('hidden'));
+  $('#productModal').addEventListener('click', (e) => {
+    if (e.target.id === 'productModal') $('#productModal').classList.add('hidden');
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -797,7 +1035,7 @@ function bindEvents() {
     }
   });
 
-  // Pagination clicks
+  // Pagination
   $('#paginationWrap').addEventListener('click', (e) => {
     const btn = e.target.closest('.page-btn');
     if (!btn || btn.disabled) return;
@@ -808,12 +1046,6 @@ function bindEvents() {
     renderPagination();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
-
-  // Modal close
-  $('#closeProductModal').addEventListener('click', () => $('#productModal').classList.add('hidden'));
-  $('#productModal').addEventListener('click', (e) => {
-    if (e.target.id === 'productModal') $('#productModal').classList.add('hidden');
-  });
 }
 
 // ==================== INIT ====================
@@ -821,8 +1053,6 @@ async function init() {
   bindEvents();
   await fetchMeta();
   await fetchProducts(true);
-  // Resume live progress banner if a sync is already running on the server
-  pollSyncStatus(false);
 }
 
 init();

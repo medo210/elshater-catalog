@@ -193,6 +193,93 @@ function extractTitleAndDescription(rawText) {
   return { title: title || 'منتج من الشاطر', description: descLines.join('\n') };
 }
 
+function extractUsernameFromInput(input = '') {
+  let s = String(input).trim();
+  if (!s) return '';
+  // Remove protocol & t.me / telegram.me domain
+  s = s.replace(/^https?:\/\/(www\.)?(t\.me|telegram\.me|telegram\.dog)\//i, '');
+  s = s.replace(/^s\//i, '');
+  s = s.replace(/^@/, '');
+  // Take first path segment and strip query/hash
+  s = s.split(/[/?#]/)[0].trim().toLowerCase();
+  if (!/^[a-z0-9_]{4,64}$/.test(s)) return '';
+  return s;
+}
+
+function extractChannelInfoFromHtml(html, username) {
+  let title = username;
+  const titleMatch =
+    html.match(/class="tgme_channel_info_header_title"[^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i) ||
+    html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i);
+  if (titleMatch) {
+    title = decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, '').trim()) || username;
+  }
+
+  let avatar = '';
+  const avatarMatch =
+    html.match(/class="tgme_page_photo_image"[^>]*>[\s\S]*?<img[^>]+src="([^"]+)"/i) ||
+    html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i);
+  if (avatarMatch && avatarMatch[1].startsWith('http')) {
+    avatar = decodeHtmlEntities(avatarMatch[1]);
+  }
+
+  let subscribers = '';
+  const subMatch = html.match(/class="counter_value">([^<]+)<\/span>\s*<span[^>]*class="counter_type">subscribers/i);
+  if (subMatch) subscribers = subMatch[1].trim();
+
+  const hasPreview = html.includes('tgme_channel_info') || html.includes('tgme_widget_message');
+  return { title, avatar, subscribers, hasPreview };
+}
+
+async function fetchTelegramChannelMeta(username) {
+  const res = await fetch(`https://t.me/s/${encodeURIComponent(username)}`, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+  });
+  if (!res.ok) throw new Error(`تعذر الوصول للقناة (HTTP ${res.status})`);
+  const html = await res.text();
+  const info = extractChannelInfoFromHtml(html, username);
+  if (!info.hasPreview) {
+    throw new Error('هذه القناة غير عامة أو غير موجودة على تليجرام (يجب أن تكون قناة عامة لها رابط t.me)');
+  }
+  return info;
+}
+
+async function ensureDefaultChannel(env) {
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM channels').first();
+  if ((countRow?.c || 0) > 0) return;
+
+  let title = 'الشاطر للأدوات المنزلية';
+  let avatar = '';
+  let subscribers = '';
+  try {
+    const info = await fetchTelegramChannelMeta('kayanelshater');
+    title = info.title || title;
+    avatar = info.avatar || '';
+    subscribers = info.subscribers || '';
+  } catch {}
+
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO channels (username, title, avatar, subscribers, enabled, added_at)
+     VALUES (?, ?, ?, ?, 1, ?)`
+  ).bind('kayanelshater', title, avatar, subscribers, new Date().toISOString()).run();
+}
+
+function formatChannelRow(row, countMap) {
+  const avatarUrl = row.avatar ? `/api/img?url=${encodeURIComponent(row.avatar)}` : '';
+  return {
+    username: row.username,
+    title: row.title,
+    avatar: row.avatar || '',
+    avatarUrl,
+    subscribers: row.subscribers || '',
+    enabled: Boolean(row.enabled),
+    lastSyncAt: row.last_sync_at || null,
+    addedAt: row.added_at || null,
+    productCount: countMap[row.username] || 0,
+    telegramUrl: `https://t.me/${row.username}`,
+  };
+}
+
 function parseTelegramHtmlPage(html, channel) {
   const moreMatch =
     html.match(/tme_messages_more[^>]*href="[^"]*before=(\d+)/) ||
@@ -246,9 +333,10 @@ function parseTelegramHtmlPage(html, channel) {
     const isImported = /مستورد|مستزرد/.test(rawText);
     const category = classifyCategory(`${title} ${description}`);
     const isProduct = photos.length > 0 && (price !== null || code !== '');
+    const productId = channel === 'kayanelshater' ? String(messageId) : `${channel}:${messageId}`;
 
     posts.push({
-      id: String(messageId),
+      id: productId,
       messageId,
       channel,
       telegramUrl: `https://t.me/${channel}/${messageId}`,
@@ -370,16 +458,107 @@ export default {
       }
     }
 
+    // 1.5 CHANNELS CRUD API
+    if (pathname === '/api/channels' && request.method === 'GET') {
+      await ensureDefaultChannel(env);
+      const [chRows, countRows] = await Promise.all([
+        env.DB.prepare('SELECT * FROM channels ORDER BY added_at ASC').all(),
+        env.DB.prepare('SELECT channel, COUNT(*) AS c FROM products GROUP BY channel').all(),
+      ]);
+      const countMap = {};
+      for (const r of countRows.results || []) countMap[r.channel] = r.c;
+      const channels = (chRows.results || []).map((r) => formatChannelRow(r, countMap));
+      return json({ channels });
+    }
+
+    if (pathname === '/api/channels' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const username = extractUsernameFromInput(body.input || body.username || '');
+      if (!username) {
+        return json({ error: 'من فضلك أدخل رابط قناة تليجرام صحيح (مثلاً: https://t.me/kayanelshater أو @username)' }, 400);
+      }
+      try {
+        const info = await fetchTelegramChannelMeta(username);
+        const now = new Date().toISOString();
+        await env.DB.prepare(
+          `INSERT INTO channels (username, title, avatar, subscribers, enabled, added_at)
+           VALUES (?, ?, ?, ?, 1, ?)
+           ON CONFLICT(username) DO UPDATE SET
+             title=excluded.title, avatar=excluded.avatar, subscribers=excluded.subscribers, enabled=1`
+        ).bind(username, info.title, info.avatar, info.subscribers, now).run();
+
+        const row = await env.DB.prepare('SELECT * FROM channels WHERE username = ?').bind(username).first();
+        const cnt = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE channel = ?').bind(username).first())?.c || 0;
+        return json({ ok: true, channel: formatChannelRow(row, { [username]: cnt }) });
+      } catch (err) {
+        return json({ error: err.message || 'فشل جلب بيانات القناة' }, 400);
+      }
+    }
+
+    if (pathname.startsWith('/api/channels/') && request.method === 'PATCH') {
+      const username = decodeURIComponent(pathname.slice('/api/channels/'.length)).toLowerCase();
+      const body = await request.json().catch(() => ({}));
+      if (body.refresh) {
+        try {
+          const info = await fetchTelegramChannelMeta(username);
+          await env.DB.prepare(
+            'UPDATE channels SET title = ?, avatar = ?, subscribers = ? WHERE username = ?'
+          ).bind(info.title, info.avatar, info.subscribers, username).run();
+        } catch (err) {
+          return json({ error: err.message }, 400);
+        }
+      }
+      if (body.enabled !== undefined) {
+        await env.DB.prepare('UPDATE channels SET enabled = ? WHERE username = ?')
+          .bind(body.enabled ? 1 : 0, username).run();
+      }
+      const row = await env.DB.prepare('SELECT * FROM channels WHERE username = ?').bind(username).first();
+      if (!row) return json({ error: 'القناة غير موجودة' }, 404);
+      const cnt = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE channel = ?').bind(username).first())?.c || 0;
+      return json({ ok: true, channel: formatChannelRow(row, { [username]: cnt }) });
+    }
+
+    if (pathname.startsWith('/api/channels/') && request.method === 'DELETE') {
+      const username = decodeURIComponent(pathname.slice('/api/channels/'.length)).toLowerCase();
+      const deleteProducts = url.searchParams.get('deleteProducts') === '1';
+      await env.DB.prepare('DELETE FROM channels WHERE username = ?').bind(username).run();
+      if (deleteProducts) {
+        await env.DB.prepare('DELETE FROM products WHERE channel = ?').bind(username).run();
+      }
+      return json({ ok: true });
+    }
+
     // 2. GET /api/meta
     if (pathname === '/api/meta') {
-      const [catRows, statsRow, metaRows] = await Promise.all([
-        env.DB.prepare('SELECT category AS name, COUNT(*) AS count FROM products GROUP BY category ORDER BY count DESC').all(),
-        env.DB.prepare('SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products').first(),
+      await ensureDefaultChannel(env);
+      const selectedChannel = (url.searchParams.get('channel') || '').trim().toLowerCase();
+      const hasChFilter = selectedChannel && selectedChannel !== 'all';
+
+      const catSql = hasChFilter
+        ? 'SELECT category AS name, COUNT(*) AS count FROM products WHERE channel = ? GROUP BY category ORDER BY count DESC'
+        : 'SELECT category AS name, COUNT(*) AS count FROM products GROUP BY category ORDER BY count DESC';
+      const statsSql = hasChFilter
+        ? 'SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products WHERE channel = ?'
+        : 'SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products';
+
+      const [catRows, statsRow, metaRows, chRows, chCounts] = await Promise.all([
+        hasChFilter ? env.DB.prepare(catSql).bind(selectedChannel).all() : env.DB.prepare(catSql).all(),
+        hasChFilter ? env.DB.prepare(statsSql).bind(selectedChannel).first() : env.DB.prepare(statsSql).first(),
         env.DB.prepare('SELECT key, value FROM meta').all(),
+        env.DB.prepare('SELECT * FROM channels ORDER BY added_at ASC').all(),
+        env.DB.prepare('SELECT channel, COUNT(*) AS c FROM products GROUP BY channel').all(),
       ]);
 
       const metaMap = {};
       for (const r of metaRows.results || []) metaMap[r.key] = r.value;
+
+      const countMap = {};
+      let grandTotal = 0;
+      for (const r of chCounts.results || []) {
+        countMap[r.channel] = r.c;
+        grandTotal += r.c;
+      }
+      const channels = (chRows.results || []).map((r) => formatChannelRow(r, countMap));
 
       return json({
         settings: {
@@ -387,10 +566,11 @@ export default {
           channelUsername: 'kayanelshater',
           lastSyncAt: metaMap.lastSyncAt || null,
         },
+        channels,
         categories: catRows.results || [],
         allCategories: CATEGORIES.map((c) => c.name).concat(['أخرى']),
         stats: {
-          totalAll: statsRow?.totalVisible || 0,
+          totalAll: grandTotal,
           totalVisible: statsRow?.totalVisible || 0,
           totalOffers: statsRow?.totalOffers || 0,
           minPrice: statsRow?.minPrice || 0,
@@ -403,6 +583,12 @@ export default {
     if (pathname === '/api/products') {
       const conds = [];
       const binds = [];
+
+      const channelFilter = (url.searchParams.get('channel') || '').trim().toLowerCase();
+      if (channelFilter && channelFilter !== 'all') {
+        conds.push('channel = ?');
+        binds.push(channelFilter);
+      }
 
       const q = (url.searchParams.get('q') || '').trim();
       if (q) {
@@ -470,7 +656,7 @@ export default {
     if (pathname === '/api/sync/batch' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const mode = body.mode || 'latest';
-      const channel = 'kayanelshater';
+      const channel = extractUsernameFromInput(body.channel || 'kayanelshater') || 'kayanelshater';
       const fromDate = body.fromDate || null;
       const toDate = body.toDate || null;
       const pagesPerBatch = Math.min(8, Math.max(1, Number(body.pagesPerBatch) || 6));
@@ -480,21 +666,25 @@ export default {
 
       let beforeId = body.beforeId ? Number(body.beforeId) : null;
 
-      // Smart jump on first batch
+      // Smart jump on first batch (scoped strictly to THIS channel!)
       if (!beforeId && mode === 'dateRange' && toMs !== null) {
         const jumpRow = await env.DB.prepare(
-          'SELECT MIN(message_id) AS jumpId FROM products WHERE date_ms > ?'
-        ).bind(toMs).first();
+          'SELECT MIN(message_id) AS jumpId FROM products WHERE channel = ? AND date_ms > ?'
+        ).bind(channel, toMs).first();
         if (jumpRow && jumpRow.jumpId) beforeId = Number(jumpRow.jumpId);
       } else if (!beforeId && mode === 'older') {
-        const minRow = await env.DB.prepare('SELECT MIN(message_id) AS minId FROM products').first();
+        const minRow = await env.DB.prepare(
+          'SELECT MIN(message_id) AS minId FROM products WHERE channel = ?'
+        ).bind(channel).first();
         if (minRow && minRow.minId) beforeId = Number(minRow.minId);
       }
 
-      // Check newest ID for 'latest' stop condition
+      // Check newest ID for 'latest' stop condition (scoped to THIS channel)
       let newestExistingId = null;
       if (mode === 'latest') {
-        const maxRow = await env.DB.prepare('SELECT MAX(message_id) AS maxId FROM products').first();
+        const maxRow = await env.DB.prepare(
+          'SELECT MAX(message_id) AS maxId FROM products WHERE channel = ?'
+        ).bind(channel).first();
         if (maxRow && maxRow.maxId) newestExistingId = Number(maxRow.maxId);
       }
 
@@ -601,14 +791,22 @@ export default {
         updated = Math.max(0, toUpsert.length - added);
       }
 
-      await env.DB.prepare(
-        `INSERT INTO meta (key, value) VALUES ('lastSyncAt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
-      ).bind(new Date().toISOString()).run();
+      const nowIso = new Date().toISOString();
+      await Promise.all([
+        env.DB.prepare(
+          `INSERT INTO meta (key, value) VALUES ('lastSyncAt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+        ).bind(nowIso).run(),
+        env.DB.prepare('UPDATE channels SET last_sync_at = ? WHERE username = ?').bind(nowIso, channel).run(),
+      ]);
 
-      const totalProducts = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+      const [totalRow, chTotalRow] = await Promise.all([
+        env.DB.prepare('SELECT COUNT(*) AS c FROM products').first(),
+        env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE channel = ?').bind(channel).first(),
+      ]);
 
       return json({
         ok: true,
+        channel,
         pagesFetched,
         scannedPosts,
         matchedInRange,
@@ -617,7 +815,8 @@ export default {
         currentDate,
         nextBeforeId: beforeId,
         done,
-        totalProducts,
+        channelTotalProducts: chTotalRow?.c || 0,
+        totalProducts: totalRow?.c || 0,
       });
     }
 

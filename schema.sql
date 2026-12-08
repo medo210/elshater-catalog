@@ -23,6 +23,17 @@ CREATE INDEX IF NOT EXISTS idx_products_message_id ON products(message_id DESC);
 CREATE INDEX IF NOT EXISTS idx_products_date_ms ON products(date_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category);
 CREATE INDEX IF NOT EXISTS idx_products_price ON products(price);
+CREATE INDEX IF NOT EXISTS idx_products_channel ON products(channel);
+
+CREATE TABLE IF NOT EXISTS channels (
+  username TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  avatar TEXT DEFAULT '',
+  subscribers TEXT DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_sync_at TEXT,
+  added_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,

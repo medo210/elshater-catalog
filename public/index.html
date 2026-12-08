@@ -33,8 +33,11 @@
             <button class="btn btn-gold btn-sm" id="syncRangeBtn" title="سحب منتجات هذه الفترة مباشرة من قناة التليجرام">
               📡 سحب هذه الفترة
             </button>
-            <button class="btn btn-dark-outline btn-sm" id="syncLatestBtn" title="سحب أحدث البوستات من القناة">
+            <button class="btn btn-dark-outline btn-sm" id="syncLatestBtn" title="سحب أحدث البوستات من القنوات">
               🔄 تحديث الجديد
+            </button>
+            <button class="btn btn-dark-outline btn-sm" id="toggleChannelsBtn" title="إدارة قنوات التليجرام">
+              📢 القنوات (<span id="channelsCountBadge">1</span>)
             </button>
             <a href="/api/export/csv" class="btn btn-dark-outline btn-sm" download title="تصدير ملف Excel">
               📥 Excel
@@ -46,7 +49,43 @@
       </div>
     </section>
 
-    <!-- Categories Bar -->
+    <!-- ==================== CHANNELS MANAGEMENT VIEW ==================== -->
+    <section id="channelsView" class="channels-page hidden">
+      <div class="container">
+        <div class="channels-page-head">
+          <div>
+            <h1>📢 إدارة قنوات التليجرام</h1>
+            <p class="muted small">أضف روابط قنوات تليجرام عامة وسحب منتجاتها تلقائياً مع اسم وصورة كل قناة</p>
+          </div>
+          <button class="btn btn-primary btn-sm" id="backToCatalogBtn">← العودة للمنتجات</button>
+        </div>
+
+        <form id="addChannelForm" class="add-channel-card">
+          <input
+            type="text"
+            id="channelUrlInput"
+            placeholder="الصق رابط القناة أو اليوزر (مثلاً: https://t.me/kayanelshater أو @username)..."
+            dir="auto"
+            required
+          />
+          <button type="submit" class="btn btn-gold" id="addChannelSubmitBtn">➕ إضافة القناة</button>
+        </form>
+        <div id="addChannelError" class="add-channel-error hidden"></div>
+
+        <div class="channels-grid" id="channelsGrid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== CATALOG VIEW ==================== -->
+    <div id="catalogView">
+      <!-- Channel Filter Pills -->
+      <section class="channels-filter-section">
+        <div class="container">
+          <div class="channels-filter-row" id="channelFilterPills"></div>
+        </div>
+      </section>
+
+      <!-- Categories Bar -->
     <section class="categories-section">
       <div class="container">
         <div class="categories-scroll" id="categoryPills"></div>
@@ -111,6 +150,7 @@
         <nav class="pagination-wrap hidden" id="paginationWrap" aria-label="ترقيم الصفحات"></nav>
       </div>
     </section>
+    </div> <!-- /#catalogView -->
   </main>
 
   <!-- Product Detail Modal -->
