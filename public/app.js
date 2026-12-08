@@ -706,9 +706,23 @@ let batchCancelRequested = false;
 let isSyncActive = false;
 let lastLiveRefreshAt = 0;
 
+function bumpLocalChannelCount(username, added) {
+  if (!added || added <= 0) return;
+  const ch = state.channels.find((c) => c.username === username);
+  if (ch) ch.productCount = (Number(ch.productCount) || 0) + added;
+  if (state.meta && state.meta.stats) {
+    state.meta.stats.totalAll = (Number(state.meta.stats.totalAll) || 0) + added;
+    if (state.filters.channel === 'all' || state.filters.channel === username) {
+      state.meta.stats.totalVisible = (Number(state.meta.stats.totalVisible) || 0) + added;
+    }
+  }
+  renderMeta();
+  if (state.view === 'channels') renderChannelsPage();
+}
+
 function refreshCatalogLiveThrottled() {
   const now = Date.now();
-  if (now - lastLiveRefreshAt < 8000) return;
+  if (now - lastLiveRefreshAt < 4000) return;
   lastLiveRefreshAt = now;
   if (state.view === 'catalog') {
     fetchProducts(false).catch(() => {});
@@ -937,7 +951,10 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
             shouldCancel: () => batchCancelRequested,
             uploadMedia: uploadPrivateMedia,
             importBatch: importPrivateBatch,
-            onBatchUploaded: () => refreshCatalogLiveThrottled(),
+            onBatchUploaded: (batchAdded) => {
+              bumpLocalChannelCount(ch.username, batchAdded || 0);
+              refreshCatalogLiveThrottled();
+            },
             onProgress: (p) => {
               progress.scannedPosts = p.scanned || progress.scannedPosts;
               progress.added = p.added || progress.added;
@@ -1000,6 +1017,7 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
 
         renderSyncStatus(progress);
         if ((data.added || 0) > 0) {
+          bumpLocalChannelCount(ch.username, data.added);
           refreshCatalogLiveThrottled();
         }
         if (data.done || !beforeId) break;
