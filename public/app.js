@@ -275,23 +275,25 @@ function renderMeta() {
     .join('');
   chRow.innerHTML = allChBtn + chBtns;
 
-  // Category pills (real <a> links!)
+  // Category pills (only if element exists)
   const pillsWrap = $('#categoryPills');
-  const allBtn = `
-    <a href="${escapeHtml(buildCatalogUrl({ category: 'الكل', page: 1 }))}" class="cat-pill ${state.filters.category === 'الكل' ? 'active' : ''}" data-cat="الكل">
-      الكل <span class="count">${Number(stats.totalVisible || 0).toLocaleString('en-US')}</span>
-    </a>
-  `;
-  const catBtns = categories
-    .map(
-      (c) => `
-      <a href="${escapeHtml(buildCatalogUrl({ category: c.name, page: 1 }))}" class="cat-pill ${state.filters.category === c.name ? 'active' : ''}" data-cat="${escapeHtml(c.name)}">
-        ${escapeHtml(c.name)} <span class="count">${Number(c.count || 0).toLocaleString('en-US')}</span>
+  if (pillsWrap) {
+    const allBtn = `
+      <a href="${escapeHtml(buildCatalogUrl({ category: 'الكل', page: 1 }))}" class="cat-pill ${state.filters.category === 'الكل' ? 'active' : ''}" data-cat="الكل">
+        الكل <span class="count">${Number(stats.totalVisible || 0).toLocaleString('en-US')}</span>
       </a>
-    `
-    )
-    .join('');
-  pillsWrap.innerHTML = allBtn + catBtns;
+    `;
+    const catBtns = categories
+      .map(
+        (c) => `
+        <a href="${escapeHtml(buildCatalogUrl({ category: c.name, page: 1 }))}" class="cat-pill ${state.filters.category === c.name ? 'active' : ''}" data-cat="${escapeHtml(c.name)}">
+          ${escapeHtml(c.name)} <span class="count">${Number(c.count || 0).toLocaleString('en-US')}</span>
+        </a>
+      `
+      )
+      .join('');
+    pillsWrap.innerHTML = allBtn + catBtns;
+  }
 }
 
 // ==================== CHANNELS MANAGEMENT PAGE ====================
@@ -1369,17 +1371,20 @@ function bindEvents() {
     runMultiChannelSync({ mode: 'dateRange', fromDate, toDate });
   });
 
-  // Category pills
-  $('#categoryPills').addEventListener('click', (e) => {
-    const btn = e.target.closest('.cat-pill');
-    if (!btn || !isPlainLeftClick(e)) return;
-    e.preventDefault();
-    state.filters.category = btn.dataset.cat;
-    state.currentPage = 1;
-    syncUrl(false);
-    $$('#categoryPills .cat-pill').forEach((b) => b.classList.toggle('active', b === btn));
-    fetchProducts(true);
-  });
+  // Category pills (if present)
+  const catPillsEl = $('#categoryPills');
+  if (catPillsEl) {
+    catPillsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.cat-pill');
+      if (!btn || !isPlainLeftClick(e)) return;
+      e.preventDefault();
+      state.filters.category = btn.dataset.cat;
+      state.currentPage = 1;
+      syncUrl(false);
+      $$('#categoryPills .cat-pill').forEach((b) => b.classList.toggle('active', b === btn));
+      fetchProducts(true);
+    });
+  }
 
   // Price, checkboxes, sort
   const onPrice = debounce(() => {

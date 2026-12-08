@@ -23,16 +23,10 @@
             <a href="/channels" class="btn btn-dark-outline btn-sm nav-link-btn" id="navChannelsLink">
               📢 القنوات (<span id="channelsCountBadge">1</span>)
             </a>
-            <span class="toolbar-sep"></span>
-            <span class="toolbar-label">📅 التاريخ:</span>
-            <button class="preset-btn active" data-preset="all">الكل</button>
-            <button class="preset-btn" data-preset="today">اليوم</button>
-            <button class="preset-btn" data-preset="yesterday">يوم أمس</button>
-            <button class="preset-btn" data-preset="this_month">هذا الشهر</button>
-            <button class="preset-btn" data-preset="last_month">الشهر السابق</button>
           </div>
 
           <div class="date-inputs-group">
+            <span class="toolbar-label">📅 التاريخ:</span>
             <label for="fromDateInput">من:</label>
             <input type="date" id="fromDateInput" />
             <label for="toDateInput">إلى:</label>
@@ -117,19 +111,12 @@
 
     <!-- ==================== CATALOG VIEW ==================== -->
     <div id="catalogView">
-      <!-- Channel Filter Pills -->
+      <!-- Channels Filter Bar -->
       <section class="channels-filter-section">
         <div class="container">
           <div class="channels-filter-row" id="channelFilterPills"></div>
         </div>
       </section>
-
-      <!-- Categories Bar -->
-    <section class="categories-section">
-      <div class="container">
-        <div class="categories-scroll" id="categoryPills"></div>
-      </div>
-    </section>
 
     <!-- Search, Price, Toggles & Sort Filters -->
     <section class="filters-section">
