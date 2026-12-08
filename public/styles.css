@@ -151,6 +151,12 @@ button, input, select {
   background: var(--surface);
 }
 
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .btn-dark-outline {
   background: rgba(255, 255, 255, 0.09);
   border-color: rgba(255, 255, 255, 0.24);
@@ -1147,13 +1153,11 @@ button, input, select {
   font-size: 0.78rem;
   font-weight: 700;
   color: var(--ink);
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  line-height: 1.4;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
-  min-height: 2.65em;
   background: #FCFAF7;
   border: 1px solid #ECE6DC;
   border-radius: 7px;

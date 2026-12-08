@@ -404,7 +404,6 @@ function renderProducts() {
               ${!hasDiscount && p.isOffer ? `<span class="badge badge-danger">🔥 عرض</span>` : ''}
             </div>
             ${dateStr ? `<span class="card-date-badge" title="تاريخ رسالة المنتج">📅 ${dateStr}</span>` : ''}
-            ${p.displayImages.length > 1 ? `<span class="photo-count-badge">📷 ${p.displayImages.length}</span>` : ''}
           </div>
           <div class="product-body">
             <div class="card-channel-frame">
@@ -412,11 +411,6 @@ function renderProducts() {
                 ${ch?.avatarUrl ? `<img src="${escapeHtml(ch.avatarUrl)}" alt="" />` : '📢'}
                 <span title="${escapeHtml(ch?.title || p.channel)}">${escapeHtml(ch?.title || p.channel)}</span>
               </div>
-              ${
-                p.code
-                  ? `<button type="button" class="code-copy-btn" data-copy-code="${escapeHtml(p.code)}" title="اضغط لنسخ الكود">📋 ${escapeHtml(p.code)}</button>`
-                  : ''
-              }
             </div>
             <h3 class="product-title" data-open-detail="${escapeHtml(p.id)}" title="${escapeHtml(p.effectiveTitle)}">${escapeHtml(p.effectiveTitle)}</h3>
             ${p.cartonQty ? `<div class="card-carton-pill">📦 الكرتونة: <strong>${escapeHtml(p.cartonQty)}</strong></div>` : ''}
