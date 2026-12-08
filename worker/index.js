@@ -834,12 +834,12 @@ export default {
       return json({ ok: true, keywords: cleaned, archivedNow });
     }
 
-    // One-time repair: restore items falsely archived ONLY because hidden category matched "طقم حلل"
+    // One-time repair: restore items falsely archived ONLY because hidden category matched a blocked keyword
     if (pathname === '/api/blocked/restore-false' && request.method === 'POST') {
       const blockedList = await getBlockedKeywords(env);
       const normBlocked = blockedList.map((k) => normalizeArabic(k)).filter(Boolean);
       const { results } = await env.DB.prepare(
-        "SELECT id, title, description FROM products WHERE is_archived = 1 AND category = 'أطقم حلل وطهي'"
+        'SELECT id, title, description FROM products WHERE is_archived = 1'
       ).all();
       const toRestore = [];
       for (const r of results || []) {
