@@ -594,22 +594,14 @@ export default {
         return pr !== null && !isNaN(pr) && pr > 0 && hasMeaningfulNameOrDesc(p.title || '', p.description || '');
       });
       if (validItems.length > 0) {
-        const beforeCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
         const stmts = validItems.map((p) => {
           const cartonQty = p.cartonQty || extractCartonQty(`${p.title || ''}\n${p.description || ''}`);
           return env.DB.prepare(
-            `INSERT INTO products (
+            `INSERT OR IGNORE INTO products (
               id, message_id, channel, telegram_url, title, description, search_text,
               code, carton_qty, price, old_price, discount_percent, category, is_offer, is_imported,
               remote_images, date, date_ms, views
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-              title=excluded.title, description=excluded.description, search_text=excluded.search_text,
-              code=excluded.code, carton_qty=excluded.carton_qty, price=excluded.price, old_price=excluded.old_price,
-              discount_percent=excluded.discount_percent, category=excluded.category,
-              is_offer=excluded.is_offer, is_imported=excluded.is_imported,
-              remote_images=excluded.remote_images, date=COALESCE(excluded.date, products.date),
-              date_ms=COALESCE(excluded.date_ms, products.date_ms), views=excluded.views`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(
             p.id,
             Number(p.messageId) || 0,
@@ -633,10 +625,11 @@ export default {
           );
         });
         for (let i = 0; i < stmts.length; i += 40) {
-          await env.DB.batch(stmts.slice(i, i + 40));
+          const results = await env.DB.batch(stmts.slice(i, i + 40));
+          for (const r of results) {
+            if (r?.meta?.changes > 0) added += r.meta.changes;
+          }
         }
-        const afterCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
-        added = Math.max(0, afterCount - beforeCount);
         updated = Math.max(0, validItems.length - added);
       }
 
@@ -644,8 +637,7 @@ export default {
         `INSERT INTO meta (key, value) VALUES ('lastSyncAt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
       ).bind(nowIso).run();
 
-      const totalProducts = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
-      return json({ ok: true, added, updated, totalProducts });
+      return json({ ok: true, added, updated });
     }
 
     // 1.35 Maintenance cleanup endpoint (removes any saved products lacking price or real name/description)
@@ -883,10 +875,23 @@ export default {
       if (sort === 'price_desc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price DESC';
       if (sort === 'discount') orderBy = 'discount_percent DESC, message_id DESC';
 
-      const stmt = env.DB.prepare(`SELECT * FROM products ${where} ORDER BY ${orderBy}`).bind(...binds);
-      const { results } = await stmt.all();
-      const products = (results || []).map(rowToProduct);
-      return json({ total: products.length, products });
+      // Server-side pagination: only read 15 rows per page instead of scanning the entire table!
+      const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+      const limit = Math.min(60, Math.max(1, Number(url.searchParams.get('limit')) || 15));
+      const offset = (page - 1) * limit;
+
+      const [pageRes, countRes] = await Promise.all([
+        env.DB.prepare(`SELECT * FROM products ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+          .bind(...binds, limit, offset)
+          .all(),
+        env.DB.prepare(`SELECT COUNT(*) AS c FROM products ${where}`)
+          .bind(...binds)
+          .first(),
+      ]);
+
+      const products = (pageRes.results || []).map(rowToProduct);
+      const total = countRes?.c || 0;
+      return json({ total, page, limit, products });
     }
 
     // 4. POST /api/sync/batch (Cloudflare-native batched Telegram sync, 6 pages per call)
@@ -1031,37 +1036,29 @@ export default {
         }
       }
 
-      // Count how many are truly new before upserting
+      // Use INSERT OR IGNORE so existing products incur 0 writes and 0 COUNT(*) full-table scans!
       let added = 0;
       let updated = 0;
       if (toUpsert.length > 0) {
-        const beforeCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
         const stmts = toUpsert.map((p) =>
           env.DB.prepare(
-            `INSERT INTO products (
+            `INSERT OR IGNORE INTO products (
               id, message_id, channel, telegram_url, title, description, search_text,
               code, carton_qty, price, old_price, discount_percent, category, is_offer, is_imported,
               remote_images, date, date_ms, views
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-              title=excluded.title, description=excluded.description, search_text=excluded.search_text,
-              code=excluded.code, carton_qty=excluded.carton_qty, price=excluded.price, old_price=excluded.old_price,
-              discount_percent=excluded.discount_percent, category=excluded.category,
-              is_offer=excluded.is_offer, is_imported=excluded.is_imported,
-              remote_images=excluded.remote_images, date=COALESCE(excluded.date, products.date),
-              date_ms=COALESCE(excluded.date_ms, products.date_ms), views=excluded.views`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(
             p.id, p.messageId, p.channel, p.telegramUrl, p.title, p.description, p.searchText,
             p.code, p.cartonQty || '', p.price, p.oldPrice, p.discountPercent, p.category, p.isOffer, p.isImported,
             JSON.stringify(p.remoteImages), p.date, p.dateMs, p.views
           )
         );
-        // D1 batch in chunks of 50
         for (let i = 0; i < stmts.length; i += 50) {
-          await env.DB.batch(stmts.slice(i, i + 50));
+          const results = await env.DB.batch(stmts.slice(i, i + 50));
+          for (const r of results) {
+            if (r?.meta?.changes > 0) added += r.meta.changes;
+          }
         }
-        const afterCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
-        added = Math.max(0, afterCount - beforeCount);
         updated = Math.max(0, toUpsert.length - added);
       }
 
@@ -1071,11 +1068,6 @@ export default {
           `INSERT INTO meta (key, value) VALUES ('lastSyncAt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
         ).bind(nowIso).run(),
         env.DB.prepare('UPDATE channels SET last_sync_at = ? WHERE username = ?').bind(nowIso, channel).run(),
-      ]);
-
-      const [totalRow, chTotalRow] = await Promise.all([
-        env.DB.prepare('SELECT COUNT(*) AS c FROM products').first(),
-        env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE channel = ?').bind(channel).first(),
       ]);
 
       return json({
@@ -1089,8 +1081,6 @@ export default {
         currentDate,
         nextBeforeId: beforeId,
         done,
-        channelTotalProducts: chTotalRow?.c || 0,
-        totalProducts: totalRow?.c || 0,
       });
     }
 

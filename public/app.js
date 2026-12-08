@@ -5,6 +5,7 @@ const state = {
   meta: null,
   channels: [],
   products: [],
+  totalProducts: 0,
   currentPage: 1,
   activePreset: 'all',
   filters: {
@@ -214,6 +215,7 @@ async function fetchMeta() {
 }
 
 async function fetchProducts(resetPage = true) {
+  if (resetPage) state.currentPage = 1;
   const params = new URLSearchParams();
   const f = state.filters;
   if (f.channel && f.channel !== 'all') params.set('channel', f.channel);
@@ -226,11 +228,13 @@ async function fetchProducts(resetPage = true) {
   if (f.offers) params.set('offers', '1');
   if (f.imported) params.set('imported', '1');
   if (f.sort) params.set('sort', f.sort);
+  params.set('page', String(state.currentPage));
+  params.set('limit', String(PAGE_SIZE));
 
   const res = await fetch(`/api/products?${params.toString()}`);
   const data = await res.json();
   state.products = data.products || [];
-  if (resetPage) state.currentPage = 1;
+  state.totalProducts = data.total ?? state.products.length;
   renderProducts();
   renderPagination();
   updateResetButton();
@@ -350,13 +354,13 @@ function setView(view, pushUrl = true) {
 // ==================== RENDER PRODUCTS ====================
 function renderProducts() {
   const grid = $('#productsGrid');
-  const total = state.products.length;
+  const total = state.totalProducts;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (state.currentPage > totalPages) state.currentPage = totalPages;
 
   const start = (state.currentPage - 1) * PAGE_SIZE;
-  const end = Math.min(start + PAGE_SIZE, total);
-  const pageItems = state.products.slice(start, end);
+  const pageItems = state.products;
+  const end = Math.min(start + pageItems.length, total);
 
   if (total === 0) {
     $('#resultsCountText').innerHTML = `<span class="meta-pill subtle">لا توجد منتجات مطابقة للفلاتر الحالية</span>`;
@@ -437,7 +441,7 @@ function renderProducts() {
 
 function renderPagination() {
   const wrap = $('#paginationWrap');
-  const total = state.products.length;
+  const total = state.totalProducts;
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
   if (totalPages <= 1) {
@@ -702,9 +706,8 @@ let lastLiveRefreshAt = 0;
 
 function refreshCatalogLiveThrottled() {
   const now = Date.now();
-  if (now - lastLiveRefreshAt < 2500) return;
+  if (now - lastLiveRefreshAt < 8000) return;
   lastLiveRefreshAt = now;
-  fetchMeta().catch(() => {});
   if (state.view === 'catalog') {
     fetchProducts(false).catch(() => {});
   }
@@ -989,7 +992,7 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
         chLog.updated += data.updated || 0;
         chLog.matchedInRange += data.matchedInRange || 0;
         if (data.currentDate) progress.currentDate = data.currentDate;
-        progress.totalProducts = data.totalProducts ?? progress.totalProducts;
+        progress.totalProducts = (progress.totalProducts || 0) + (data.added || 0);
         progress.elapsedMs = Date.now() - startedAt;
         beforeId = data.nextBeforeId;
 
@@ -1463,7 +1466,7 @@ function bindEvents() {
     }
   });
 
-  // Pagination (real <a> links — left-click SPA, right-click opens exact page in new tab!)
+  // Pagination (real <a> links — left-click fetches server-side page, right-click opens exact page in new tab!)
   $('#paginationWrap').addEventListener('click', (e) => {
     const btn = e.target.closest('.page-btn');
     if (!btn || btn.classList.contains('disabled')) {
@@ -1476,8 +1479,7 @@ function bindEvents() {
     if (!page || page === state.currentPage) return;
     state.currentPage = page;
     syncUrl(false);
-    renderProducts();
-    renderPagination();
+    fetchProducts(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 }
