@@ -486,11 +486,18 @@ async function getBlockedKeywords(env) {
   }
 }
 
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function matchesBlockedKeyword(text, normalizedKeywords) {
   if (!normalizedKeywords || normalizedKeywords.length === 0) return false;
   const norm = normalizeArabic(text || '');
   for (const kw of normalizedKeywords) {
-    if (kw && norm.includes(kw)) return true;
+    if (!kw) continue;
+    // Match whole word/phrase (with optional leading "ال") so "طقم حلل" never matches "أطقم حلل" and "براد" never matches "مبرد"
+    const rx = new RegExp(`(?:^|[\\s.,!?:;\\/\\-–—()\\[\\]{}#"'])(?:ال)?${escapeRegex(kw)}(?=$|[\\s.,!?:;\\/\\-–—()\\[\\]{}#"'])`);
+    if (rx.test(norm)) return true;
   }
   return false;
 }
@@ -805,14 +812,13 @@ export default {
       let archivedNow = 0;
       if (body.applyNow && cleaned.length > 0) {
         const normBlocked = cleaned.map((k) => normalizeArabic(k)).filter(Boolean);
-        // Only check non-archived, non-favorited products so user favorites are never touched!
+        // Check ONLY title + description (NEVER hidden auto-category!) and never touch favorites
         const { results } = await env.DB.prepare(
-          'SELECT id, title, search_text FROM products WHERE is_archived = 0 AND is_favorite = 0'
+          'SELECT id, title, description FROM products WHERE is_archived = 0 AND is_favorite = 0'
         ).all();
         const toArchive = [];
         for (const r of results || []) {
-          const hay = r.search_text || normalizeArabic(r.title || '');
-          if (normBlocked.some((kw) => hay.includes(kw))) {
+          if (matchesBlockedKeyword(`${r.title || ''} ${r.description || ''}`, normBlocked)) {
             toArchive.push(r.id);
           }
         }
@@ -826,6 +832,28 @@ export default {
       }
 
       return json({ ok: true, keywords: cleaned, archivedNow });
+    }
+
+    // One-time repair: restore items falsely archived ONLY because hidden category matched "طقم حلل"
+    if (pathname === '/api/blocked/restore-false' && request.method === 'POST') {
+      const blockedList = await getBlockedKeywords(env);
+      const normBlocked = blockedList.map((k) => normalizeArabic(k)).filter(Boolean);
+      const { results } = await env.DB.prepare(
+        "SELECT id, title, description FROM products WHERE is_archived = 1 AND category = 'أطقم حلل وطهي'"
+      ).all();
+      const toRestore = [];
+      for (const r of results || []) {
+        if (!matchesBlockedKeyword(`${r.title || ''} ${r.description || ''}`, normBlocked)) {
+          toRestore.push(r.id);
+        }
+      }
+      for (let i = 0; i < toRestore.length; i += 40) {
+        const chunk = toRestore.slice(i, i + 40);
+        await env.DB.batch(
+          chunk.map((id) => env.DB.prepare('UPDATE products SET is_archived = 0 WHERE id = ?').bind(id))
+        );
+      }
+      return json({ ok: true, restored: toRestore.length });
     }
 
     // 1.5 CHANNELS CRUD API
