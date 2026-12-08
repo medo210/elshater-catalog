@@ -399,10 +399,11 @@ function renderProducts() {
         <article class="product-card">
           <div class="product-media" data-zoom-img="${escapeHtml(img)}" data-zoom-title="${escapeHtml(p.effectiveTitle)}">
             <img src="${escapeHtml(img)}" alt="${escapeHtml(p.effectiveTitle)}" loading="lazy" />
-            <div class="card-badges">
-              ${hasDiscount ? `<span class="badge badge-danger">وفر ${p.effectiveDiscountPercent}%</span>` : ''}
-              ${!hasDiscount && p.isOffer ? `<span class="badge badge-danger">🔥 عرض</span>` : ''}
-            </div>
+            ${
+              p.cartonQty
+                ? `<div class="card-badges"><span class="badge badge-carton">📦 الكرتونة: ${escapeHtml(p.cartonQty)}</span></div>`
+                : ''
+            }
             ${dateStr ? `<span class="card-date-badge" title="تاريخ رسالة المنتج">📅 ${dateStr}</span>` : ''}
           </div>
           <div class="product-body">
@@ -413,11 +414,9 @@ function renderProducts() {
               </div>
             </div>
             <h3 class="product-title" data-open-detail="${escapeHtml(p.id)}" title="${escapeHtml(p.effectiveTitle)}">${escapeHtml(p.effectiveTitle)}</h3>
-            ${p.cartonQty ? `<div class="card-carton-pill">📦 الكرتونة: <strong>${escapeHtml(p.cartonQty)}</strong></div>` : ''}
             <div class="product-footer-row">
               <div class="price-wrap">
                 <span class="price-current">${formatPrice(p.effectivePrice)}</span>
-                ${p.effectiveOldPrice ? `<span class="price-old">${formatPrice(p.effectiveOldPrice)}</span>` : ''}
               </div>
               <div class="card-action-btns">
                 <button type="button" class="btn-card-details" data-open-detail="${escapeHtml(p.id)}">📄 تفاصيل</button>
