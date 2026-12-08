@@ -43,7 +43,7 @@ function formatShortDate(iso) {
 function formatFullDate(iso) {
   if (!iso) return '—';
   try {
-    return new Date(iso).toLocaleString('ar-EG', {
+    return new Date(iso).toLocaleString('ar-EG-u-nu-latn', {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -171,8 +171,11 @@ function renderMeta() {
 
   const headerName = $('#headerStoreName');
   if (headerName) headerName.textContent = settings.storeName || 'الشاطر للأدوات المنزلية';
-  $('#lastSyncText').textContent = settings.lastSyncAt
-    ? `آخر سحب من التليجرام: ${formatFullDate(settings.lastSyncAt)} • الإجمالي المسحوب: ${stats.totalVisible} منتج`
+  $('#lastSyncText').innerHTML = settings.lastSyncAt
+    ? `<span class="meta-pill-group">
+         <span class="meta-pill subtle">🕒 آخر تحديث: ${escapeHtml(formatFullDate(settings.lastSyncAt))}</span>
+         <span class="meta-pill gold">🗂️ إجمالي القناة: ${Number(stats.totalVisible || 0).toLocaleString('en-US')} منتج</span>
+       </span>`
     : '';
 
   const pillsWrap = $('#categoryPills');
@@ -204,7 +207,7 @@ function renderProducts() {
   const pageItems = state.products.slice(start, end);
 
   if (total === 0) {
-    $('#resultsCountText').textContent = 'لا توجد منتجات مطابقة للفلاتر الحالية';
+    $('#resultsCountText').innerHTML = `<span class="meta-pill subtle">لا توجد منتجات مطابقة للفلاتر الحالية</span>`;
     grid.innerHTML = `
       <div class="empty-state">
         <h3>لا توجد منتجات في هذه الفترة أو الفلتر 🔎</h3>
@@ -214,7 +217,12 @@ function renderProducts() {
     return;
   }
 
-  $('#resultsCountText').textContent = `عرض ${start + 1} - ${end} من أصل ${total} منتج (صفحة ${state.currentPage} من ${totalPages})`;
+  $('#resultsCountText').innerHTML = `
+    <span class="meta-pill-group">
+      <span class="meta-pill">📦 المعروض: ${start + 1} – ${end} من ${total.toLocaleString('en-US')} منتج</span>
+      <span class="meta-pill subtle">صفحة ${state.currentPage} من ${totalPages}</span>
+    </span>
+  `;
 
   grid.innerHTML = pageItems
     .map((p) => {

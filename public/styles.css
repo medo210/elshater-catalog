@@ -549,11 +549,46 @@ button, input, select {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 10px;
-  font-size: 0.86rem;
+  margin-top: 12px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
   color: var(--ink-soft);
   flex-wrap: wrap;
+  gap: 10px;
+}
+
+.meta-pill-group {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.meta-pill.gold {
+  background: var(--gold-soft);
+  border-color: #E8D5AA;
+  color: var(--gold-dark);
+}
+
+.meta-pill.subtle {
+  color: var(--muted);
+  font-weight: 600;
 }
 
 /* ==================== PRODUCTS GRID (5 PER ROW) ==================== */
