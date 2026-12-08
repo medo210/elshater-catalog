@@ -99,8 +99,8 @@ function classifyCategory(text) {
 function stripEmojisAndDecor(str = '') {
   return str
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
-    .replace(/^[\s•·\-–—:*#]+/, '')
-    .replace(/[\s•·\-–—:*]+$/, '')
+    .replace(/^[\s•·\-–—:*#!؟]+/, '')
+    .replace(/[\s•·\-–—:*#!؟]+$/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -203,8 +203,9 @@ function extractTitleAndDescription(rawText) {
     return true;
   });
 
-  let rawTitle = contentLines[0] || '';
-  if (stripEmojisAndDecor(rawTitle).length < 6 && contentLines[1]) {
+  const meaningfulLine = contentLines.find((line) => hasMeaningfulNameOrDesc(line, ''));
+  let rawTitle = meaningfulLine || contentLines[0] || '';
+  if (stripEmojisAndDecor(rawTitle).length < 4 && contentLines[1] && hasMeaningfulNameOrDesc(contentLines[1], '')) {
     rawTitle = contentLines[1];
   }
   let title = stripEmojisAndDecor(rawTitle);
@@ -640,22 +641,41 @@ export default {
       return json({ ok: true, added, updated });
     }
 
-    // 1.35 Maintenance cleanup endpoint (removes any saved products lacking price or real name/description)
+    // 1.35 Maintenance cleanup & title repair endpoint
     if (pathname === '/api/maintenance/cleanup' && request.method === 'POST') {
-      const { results } = await env.DB.prepare('SELECT id, title, description, price FROM products').all();
+      const { results } = await env.DB.prepare('SELECT id, title, description, price, code, category, carton_qty FROM products').all();
       const badIds = [];
+      const toFix = [];
       for (const r of results || []) {
         const pr = r.price !== null && r.price !== undefined ? Number(r.price) : null;
         if (pr === null || isNaN(pr) || pr <= 0 || !hasMeaningfulNameOrDesc(r.title || '', r.description || '')) {
           badIds.push(r.id);
+          continue;
+        }
+        // If current title is just price+carton (e.g. "!!47ج كرتونه 60ق!!"), pull the real title from description!
+        if (!hasMeaningfulNameOrDesc(r.title || '', '')) {
+          const { title: fixedTitle } = extractTitleAndDescription(r.description || '');
+          if (fixedTitle && hasMeaningfulNameOrDesc(fixedTitle, '')) {
+            const newCat = classifyCategory(`${fixedTitle} ${r.description || ''}`);
+            const newSearch = normalizeArabic(`${fixedTitle} ${r.code || ''} ${r.description || ''} ${newCat} ${r.carton_qty || ''}`);
+            toFix.push({ id: r.id, title: fixedTitle, category: newCat, searchText: newSearch });
+          }
         }
       }
       for (let i = 0; i < badIds.length; i += 40) {
         const chunk = badIds.slice(i, i + 40);
         await env.DB.batch(chunk.map((id) => env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id)));
       }
-      const remaining = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
-      return json({ ok: true, deleted: badIds.length, remaining });
+      for (let i = 0; i < toFix.length; i += 40) {
+        const chunk = toFix.slice(i, i + 40);
+        await env.DB.batch(
+          chunk.map((x) =>
+            env.DB.prepare('UPDATE products SET title = ?, category = ?, search_text = ? WHERE id = ?')
+              .bind(x.title, x.category, x.searchText, x.id)
+          )
+        );
+      }
+      return json({ ok: true, deleted: badIds.length, titlesFixed: toFix.length });
     }
 
     // 1.4 Fast existing message IDs & saved range lookup for a channel (enables instant skip & smart gap-jump)
