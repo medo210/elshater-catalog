@@ -21,6 +21,9 @@
   "devDependencies": {
     "@esbuild-plugins/node-globals-polyfill": "^0.2.3",
     "@esbuild-plugins/node-modules-polyfill": "^0.2.2",
-    "esbuild": "^0.28.2"
+    "crypto-browserify": "^3.12.1",
+    "esbuild": "^0.28.2",
+    "stream-browserify": "^3.0.0",
+    "vm-browserify": "^1.1.2"
   }
 }
