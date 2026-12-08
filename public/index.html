@@ -29,6 +29,9 @@
             <a href="/channels" class="btn btn-dark-outline btn-sm nav-link-btn" id="navChannelsLink">
               📢 القنوات (<span id="channelsCountBadge">1</span>)
             </a>
+            <a href="/blocked" class="btn btn-dark-outline btn-sm nav-link-btn" id="navBlockedLink">
+              🚫 الاستبعاد (<span id="blockedCountBadge">0</span>)
+            </a>
           </div>
 
           <div class="date-inputs-group">
@@ -112,6 +115,47 @@
         <div id="addChannelError" class="add-channel-error hidden"></div>
 
         <div class="channels-grid" id="channelsGrid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== BLOCKED KEYWORDS VIEW ==================== -->
+    <section id="blockedView" class="channels-page hidden">
+      <div class="container">
+        <div class="channels-page-head">
+          <div>
+            <h1>🚫 الكلمات المستبعدة (الاستبعاد التلقائي)</h1>
+            <p class="muted small">أي منتج يحتوي على كلمة من القائمة دي بيتنقل للأرشيف تلقائياً (المنتجات الحالية) وبيتتجاهل تماماً في أي سحب جاي — بدون المساس بمنتجات المفضلة ❤️</p>
+          </div>
+          <a href="/" class="btn btn-primary btn-sm" id="backFromBlockedBtn">← العودة للرئيسية</a>
+        </div>
+
+        <form id="addBlockedForm" class="add-channel-card">
+          <input
+            type="text"
+            id="blockedKeywordInput"
+            placeholder="اكتب كلمة أو أكتر مفصولة بفاصلة (مثلاً: اركوبال، بورسلين، طقم عشاء، كاسات)..."
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-gold" id="addBlockedSubmitBtn">➕ إضافة وتطبيق</button>
+          <button type="button" class="btn btn-primary" id="applyBlockedNowBtn">⚡ تطبيق على الحالي الآن</button>
+        </form>
+
+        <div id="blockedResultMsg" class="blocked-result-msg hidden"></div>
+
+        <!-- Active Blocked Keywords -->
+        <div class="blocked-panel">
+          <h3>📋 الكلمات المستبعدة حالياً (<span id="activeBlockedCount">0</span>)</h3>
+          <div class="blocked-chips-wrap" id="blockedChipsList"></div>
+        </div>
+
+        <!-- Suggested Keywords from Archive Analysis -->
+        <div class="blocked-panel">
+          <div class="blocked-panel-head">
+            <h3>💡 اقتراحات جاهزة بناءً على أرشيفك (اضغط على أي كلمة لإضافتها)</h3>
+            <button type="button" class="btn btn-outline btn-sm" id="addAllSuggestionsBtn">➕ إضافة كل المقترحات</button>
+          </div>
+          <div class="blocked-chips-wrap" id="suggestedChipsList"></div>
+        </div>
       </div>
     </section>
 

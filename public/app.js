@@ -1,10 +1,38 @@
 const PAGE_SIZE = 30;
 
+const SUGGESTED_BLOCKED_KEYWORDS = [
+  'اركوبال',
+  'بورسلين',
+  'طقم عشاء',
+  'طقم سفرة',
+  'طقم شاي',
+  'طقم جاتوه',
+  'طقم قهوة',
+  'فنجان',
+  'فناجين',
+  'كاسات',
+  'طقم مج',
+  'بنبونيرة',
+  'شيالة',
+  'مقسمة',
+  'كريستال',
+  'ترمس',
+  'براد',
+  'طقم حلل',
+  'شنطة معالق',
+  'طقم معالق',
+  'طقم صواني',
+  'طقم طواجن',
+  'طقم شوربة',
+  'حافظ طعام',
+];
+
 const state = {
-  view: 'catalog', // 'catalog' | 'channels'
+  view: 'catalog', // 'catalog' | 'channels' | 'blocked'
   tab: 'home', // 'home' | 'favorites' | 'archive'
   meta: null,
   channels: [],
+  blockedKeywords: [],
   products: [],
   totalProducts: 0,
   currentPage: 1,
@@ -170,7 +198,12 @@ function buildCatalogUrl(overrides = {}) {
 }
 
 function syncUrl(replace = false) {
-  const url = state.view === 'channels' ? '/channels' : buildCatalogUrl();
+  const url =
+    state.view === 'channels'
+      ? '/channels'
+      : state.view === 'blocked'
+        ? '/blocked'
+        : buildCatalogUrl();
   if (window.location.pathname + window.location.search === url) return;
   if (replace) history.replaceState(null, '', url);
   else history.pushState(null, '', url);
@@ -180,6 +213,8 @@ function hydrateStateFromUrl() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   if (path === '/channels') {
     state.view = 'channels';
+  } else if (path === '/blocked') {
+    state.view = 'blocked';
   } else {
     state.view = 'catalog';
     if (path === '/favorites') state.tab = 'favorites';
@@ -224,8 +259,10 @@ async function fetchMeta() {
   const res = await fetch(`/api/meta${qs ? `?${qs}` : ''}`);
   state.meta = await res.json();
   state.channels = state.meta.channels || [];
+  state.blockedKeywords = state.meta.blockedKeywords || [];
   renderMeta();
   if (state.view === 'channels') renderChannelsPage();
+  if (state.view === 'blocked') renderBlockedPage();
 }
 
 async function fetchProducts(resetPage = true) {
@@ -265,6 +302,8 @@ function renderMeta() {
   if (favBadge) favBadge.textContent = Number(stats.totalFavorites || 0).toLocaleString('en-US');
   const archBadge = $('#archCountBadge');
   if (archBadge) archBadge.textContent = Number(stats.totalArchived || 0).toLocaleString('en-US');
+  const blockedBadge = $('#blockedCountBadge');
+  if (blockedBadge) blockedBadge.textContent = Number(stats.totalBlockedKeywords || state.blockedKeywords.length || 0).toLocaleString('en-US');
 
   $('#lastSyncText').innerHTML = settings.lastSyncAt
     ? `<span class="meta-pill-group">
@@ -359,20 +398,82 @@ function renderChannelsPage() {
     .join('');
 }
 
+function renderBlockedPage() {
+  const listEl = $('#blockedChipsList');
+  const sugEl = $('#suggestedChipsList');
+  const countEl = $('#activeBlockedCount');
+  if (!listEl || !sugEl) return;
+
+  const kws = state.blockedKeywords || [];
+  countEl.textContent = kws.length;
+
+  if (kws.length === 0) {
+    listEl.innerHTML = `<span class="muted small">لا توجد كلمات مستبعدة حالياً — أضف كلمات فوق أو اضغط على أي اقتراح بالأسفل</span>`;
+  } else {
+    listEl.innerHTML = kws
+      .map(
+        (kw, idx) => `
+        <span class="blocked-chip">
+          <span>${escapeHtml(kw)}</span>
+          <button type="button" data-del-blocked="${idx}" title="حذف الكلمة">✕</button>
+        </span>
+      `
+      )
+      .join('');
+  }
+
+  const normSet = new Set(kws.map((k) => k.trim()));
+  sugEl.innerHTML = SUGGESTED_BLOCKED_KEYWORDS.map((kw) => {
+    const isAdded = normSet.has(kw);
+    return `<button type="button" class="suggested-chip ${isAdded ? 'added' : ''}" data-add-suggested="${escapeHtml(kw)}">${isAdded ? '✓' : '+'} ${escapeHtml(kw)}</button>`;
+  }).join('');
+}
+
+async function saveBlockedKeywords(newList, applyNow = true) {
+  const msgEl = $('#blockedResultMsg');
+  try {
+    const res = await fetch('/api/blocked', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keywords: newList, applyNow }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'فشل الحفظ');
+    state.blockedKeywords = data.keywords || [];
+    renderBlockedPage();
+    await fetchMeta();
+    if (applyNow) {
+      msgEl.textContent =
+        data.archivedNow > 0
+          ? `✅ تم الحفظ ونقل ${data.archivedNow.toLocaleString('en-US')} منتج مطابق للأرشيف تلقائياً (وسيتم استبعادها في كل سحب جديد)!`
+          : '✅ تم حفظ الكلمات المستبعدة بنجاح (لا توجد منتجات جديدة مطابقة في القائمة الحالية).';
+      msgEl.classList.remove('hidden');
+      showToast(data.archivedNow > 0 ? `تم استبعاد ${data.archivedNow} منتج للأرشيف ✅` : 'تم حفظ الكلمات المستبعدة ✅');
+    } else {
+      showToast('تم تحديث القائمة ✓');
+    }
+  } catch (err) {
+    showToast(`❌ ${err.message}`);
+  }
+}
+
 function setView(view, pushUrl = true, tab = null) {
   state.view = view;
   if (tab) state.tab = tab;
   const isChannels = view === 'channels';
+  const isBlocked = view === 'blocked';
+  const isCatalog = view === 'catalog';
   $('#channelsView').classList.toggle('hidden', !isChannels);
-  $('#catalogView').classList.toggle('hidden', isChannels);
-  $('#navHomeLink').classList.toggle('nav-active', !isChannels && state.tab === 'home');
-  $('#navFavLink').classList.toggle('nav-active', !isChannels && state.tab === 'favorites');
-  $('#navArchLink').classList.toggle('nav-active', !isChannels && state.tab === 'archive');
+  $('#blockedView').classList.toggle('hidden', !isBlocked);
+  $('#catalogView').classList.toggle('hidden', !isCatalog);
+  $('#navHomeLink').classList.toggle('nav-active', isCatalog && state.tab === 'home');
+  $('#navFavLink').classList.toggle('nav-active', isCatalog && state.tab === 'favorites');
+  $('#navArchLink').classList.toggle('nav-active', isCatalog && state.tab === 'archive');
   $('#navChannelsLink').classList.toggle('nav-active', isChannels);
+  $('#navBlockedLink').classList.toggle('nav-active', isBlocked);
   if (pushUrl) syncUrl(false);
-  if (isChannels) {
-    renderChannelsPage();
-  }
+  if (isChannels) renderChannelsPage();
+  if (isBlocked) renderBlockedPage();
 }
 
 // ==================== RENDER PRODUCTS ====================
@@ -1187,12 +1288,69 @@ function bindEvents() {
     e.preventDefault();
     setView('channels', true);
   });
+  $('#navBlockedLink').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    setView('blocked', true);
+  });
   $('#backToCatalogBtn').addEventListener('click', (e) => {
     if (!isPlainLeftClick(e)) return;
     e.preventDefault();
     state.currentPage = 1;
     setView('catalog', true, 'home');
     fetchProducts(true);
+  });
+  $('#backFromBlockedBtn').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    state.currentPage = 1;
+    setView('catalog', true, 'home');
+    fetchProducts(true);
+  });
+
+  // Blocked Keywords Page Events
+  $('#addBlockedForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const raw = $('#blockedKeywordInput').value.trim();
+    if (!raw) return;
+    const parts = raw.split(/[,،\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 0) return;
+    $('#blockedKeywordInput').value = '';
+    await saveBlockedKeywords([...state.blockedKeywords, ...parts], true);
+  });
+
+  $('#applyBlockedNowBtn').addEventListener('click', async () => {
+    if (state.blockedKeywords.length === 0) return showToast('أضف كلمة مستبعدة واحدة على الأقل أولاً');
+    const btn = $('#applyBlockedNowBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري التطبيق...';
+    await saveBlockedKeywords(state.blockedKeywords, true);
+    btn.disabled = false;
+    btn.textContent = '⚡ تطبيق على الحالي الآن';
+  });
+
+  $('#blockedChipsList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-del-blocked]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.delBlocked);
+    const next = state.blockedKeywords.filter((_, i) => i !== idx);
+    await saveBlockedKeywords(next, false);
+  });
+
+  $('#suggestedChipsList').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-add-suggested]');
+    if (!btn) return;
+    const kw = btn.dataset.addSuggested;
+    await saveBlockedKeywords([...state.blockedKeywords, kw], true);
+  });
+
+  $('#addAllSuggestionsBtn').addEventListener('click', async () => {
+    const btn = $('#addAllSuggestionsBtn');
+    btn.disabled = true;
+    btn.textContent = '⏳ جاري الإضافة والتطبيق...';
+    await saveBlockedKeywords([...state.blockedKeywords, ...SUGGESTED_BLOCKED_KEYWORDS], true);
+    btn.disabled = false;
+    btn.textContent = '➕ إضافة كل المقترحات';
   });
 
   window.addEventListener('popstate', async () => {

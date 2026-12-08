@@ -469,6 +469,26 @@ function rowToProduct(row) {
   };
 }
 
+async function getBlockedKeywords(env) {
+  const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'blockedKeywords'").first();
+  if (!row || !row.value) return [];
+  try {
+    const arr = JSON.parse(row.value);
+    return Array.isArray(arr) ? arr.map((s) => String(s).trim()).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function matchesBlockedKeyword(text, normalizedKeywords) {
+  if (!normalizedKeywords || normalizedKeywords.length === 0) return false;
+  const norm = normalizeArabic(text || '');
+  for (const kw of normalizedKeywords) {
+    if (kw && norm.includes(kw)) return true;
+  }
+  return false;
+}
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -602,10 +622,20 @@ export default {
 
       let added = 0;
       let updated = 0;
-      // Enforce mandatory price > 0 and meaningful name/description on private imports too
+      let skippedBlocked = 0;
+      const blockedList = await getBlockedKeywords(env);
+      const normBlocked = blockedList.map((k) => normalizeArabic(k)).filter(Boolean);
+      // Enforce mandatory price > 0, meaningful name/description, and blocked keywords on private imports
       const validItems = items.filter((p) => {
         const pr = p.price !== null && p.price !== undefined ? Number(p.price) : null;
-        return pr !== null && !isNaN(pr) && pr > 0 && hasMeaningfulNameOrDesc(p.title || '', p.description || '');
+        if (pr === null || isNaN(pr) || pr <= 0 || !hasMeaningfulNameOrDesc(p.title || '', p.description || '')) {
+          return false;
+        }
+        if (matchesBlockedKeyword(`${p.title || ''} ${p.description || ''}`, normBlocked)) {
+          skippedBlocked++;
+          return false;
+        }
+        return true;
       });
       if (validItems.length > 0) {
         const stmts = validItems.map((p) => {
@@ -743,6 +773,55 @@ export default {
       });
     }
 
+    // 1.46 Blocked Keywords CRUD & Apply to Existing Products
+    if (pathname === '/api/blocked' && request.method === 'GET') {
+      const keywords = await getBlockedKeywords(env);
+      return json({ keywords });
+    }
+
+    if (pathname === '/api/blocked' && request.method === 'PUT') {
+      const body = await request.json().catch(() => ({}));
+      const rawList = Array.isArray(body.keywords) ? body.keywords : [];
+      const seen = new Set();
+      const cleaned = [];
+      for (const item of rawList) {
+        const s = String(item || '').trim();
+        const norm = normalizeArabic(s);
+        if (norm && !seen.has(norm)) {
+          seen.add(norm);
+          cleaned.push(s);
+        }
+      }
+      await env.DB.prepare(
+        `INSERT INTO meta (key, value) VALUES ('blockedKeywords', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+      ).bind(JSON.stringify(cleaned)).run();
+
+      let archivedNow = 0;
+      if (body.applyNow && cleaned.length > 0) {
+        const normBlocked = cleaned.map((k) => normalizeArabic(k)).filter(Boolean);
+        // Only check non-archived, non-favorited products so user favorites are never touched!
+        const { results } = await env.DB.prepare(
+          'SELECT id, title, search_text FROM products WHERE is_archived = 0 AND is_favorite = 0'
+        ).all();
+        const toArchive = [];
+        for (const r of results || []) {
+          const hay = r.search_text || normalizeArabic(r.title || '');
+          if (normBlocked.some((kw) => hay.includes(kw))) {
+            toArchive.push(r.id);
+          }
+        }
+        for (let i = 0; i < toArchive.length; i += 40) {
+          const chunk = toArchive.slice(i, i + 40);
+          await env.DB.batch(
+            chunk.map((id) => env.DB.prepare('UPDATE products SET is_archived = 1 WHERE id = ?').bind(id))
+          );
+        }
+        archivedNow = toArchive.length;
+      }
+
+      return json({ ok: true, keywords: cleaned, archivedNow });
+    }
+
     // 1.5 CHANNELS CRUD API
     if (pathname === '/api/channels' && request.method === 'GET') {
       await ensureDefaultChannel(env);
@@ -858,6 +937,10 @@ export default {
       }
       const channels = (chRows.results || []).map((r) => formatChannelRow(r, countMap));
 
+      const blockedKeywords = (() => {
+        try { return JSON.parse(metaMap.blockedKeywords || '[]'); } catch { return []; }
+      })();
+
       return json({
         settings: {
           storeName: 'الشاطر للأدوات المنزلية',
@@ -865,6 +948,7 @@ export default {
           lastSyncAt: metaMap.lastSyncAt || null,
         },
         channels,
+        blockedKeywords,
         categories: catRows.results || [],
         allCategories: CATEGORIES.map((c) => c.name).concat(['أخرى']),
         stats: {
@@ -873,6 +957,7 @@ export default {
           totalOffers: statsRow?.totalOffers || 0,
           totalFavorites: tabCounts?.favCount || 0,
           totalArchived: tabCounts?.archCount || 0,
+          totalBlockedKeywords: blockedKeywords.length,
           minPrice: statsRow?.minPrice || 0,
           maxPrice: statsRow?.maxPrice || 10000,
         },
@@ -1118,10 +1203,16 @@ export default {
       }
 
       // Use INSERT OR IGNORE so existing products incur 0 writes and 0 COUNT(*) full-table scans!
+      const blockedList = await getBlockedKeywords(env);
+      const normBlocked = blockedList.map((k) => normalizeArabic(k)).filter(Boolean);
+      const filteredUpsert = normBlocked.length
+        ? toUpsert.filter((p) => !matchesBlockedKeyword(`${p.title} ${p.description}`, normBlocked))
+        : toUpsert;
+
       let added = 0;
       let updated = 0;
-      if (toUpsert.length > 0) {
-        const stmts = toUpsert.map((p) =>
+      if (filteredUpsert.length > 0) {
+        const stmts = filteredUpsert.map((p) =>
           env.DB.prepare(
             `INSERT OR IGNORE INTO products (
               id, message_id, channel, telegram_url, title, description, search_text,
@@ -1140,7 +1231,7 @@ export default {
             if (r?.meta?.changes > 0) added += r.meta.changes;
           }
         }
-        updated = Math.max(0, toUpsert.length - added);
+        updated = Math.max(0, filteredUpsert.length - added);
       }
 
       const nowIso = new Date().toISOString();
