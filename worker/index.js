@@ -161,6 +161,24 @@ function extractPrices(rawText) {
   return { price, oldPrice, discountPercent };
 }
 
+function extractCartonQty(rawText) {
+  const text = toWesternDigits(rawText || '');
+  const patterns = [
+    /(?:عدد\s*(?:القطع)?\s*(?:في|بـ?)?\s*)?(?:الكرتون[ةه]|كرتون[ةه])\s*(?:فيها|تحتوي\s*على|بها|عدد)?\s*[:\/\-–]?\s*(\d+\s*(?:قطع[ةه]|طقم|علب[ةه]|دست[ةه]|حبة|حبه|جوز|دسته|قطعه)?)/i,
+    /(\d+\s*(?:قطع[ةه]|طقم|علب[ةه]|دست[ةه]|حبة|حبه|جوز)?)\s*(?:في|بـ?)\s*(?:الكرتون[ةه]|كرتون[ةه])/i,
+    /(?:الشد|شد)\s*[:\/\-–]?\s*(\d+\s*(?:قطع[ةه]|علب[ةه]|دست[ةه]|حبة|حبه)?)/i,
+  ];
+  for (const rx of patterns) {
+    const m = text.match(rx);
+    if (m && m[1]) {
+      const val = m[1].trim().replace(/\s{2,}/g, ' ');
+      const num = parseInt(val, 10);
+      if (num > 0 && num <= 5000) return val;
+    }
+  }
+  return '';
+}
+
 function extractTitleAndDescription(rawText) {
   const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
   const contentLines = lines.filter((line) => {
@@ -336,10 +354,13 @@ function parseTelegramHtmlPage(html, channel) {
     const { price, oldPrice, discountPercent } = extractPrices(rawText);
     const code = extractCode(rawText);
     const { title, description } = extractTitleAndDescription(rawText);
+    const cartonQty = extractCartonQty(rawText);
     const isOffer = /عرض_الشاطر|عرض\s+خاص|خصم|بدلا?\s*من|بدل\s+\d/.test(rawText) || Boolean(oldPrice);
     const isImported = /مستورد|مستزرد/.test(rawText);
     const category = classifyCategory(`${title} ${description}`);
-    const isProduct = photos.length > 0 && (price !== null || code !== '');
+    const hasRealTitle = Boolean(title && title !== 'منتج من الشاطر' && title.trim().length >= 2);
+    const hasRealDesc = Boolean(description && description.trim().length >= 3);
+    const isProduct = photos.length > 0 && price !== null && price > 0 && (hasRealTitle || hasRealDesc);
     const productId = channel === 'kayanelshater' ? String(messageId) : `${channel}:${messageId}`;
 
     posts.push({
@@ -349,8 +370,9 @@ function parseTelegramHtmlPage(html, channel) {
       telegramUrl: `https://t.me/${channel}/${messageId}`,
       title,
       description,
-      searchText: normalizeArabic(`${title} ${code} ${description} ${category}`),
+      searchText: normalizeArabic(`${title} ${code} ${description} ${category} ${cartonQty}`),
       code,
+      cartonQty,
       price,
       oldPrice,
       discountPercent,
@@ -404,6 +426,7 @@ function rowToProduct(row) {
     effectiveTitle: row.title,
     description: row.description,
     code: row.code,
+    cartonQty: row.carton_qty || '',
     price: row.price,
     effectivePrice: row.price,
     oldPrice: row.old_price,
@@ -553,18 +576,26 @@ export default {
 
       let added = 0;
       let updated = 0;
-      if (items.length > 0) {
+      // Enforce mandatory price > 0 and title/description on private imports too
+      const validItems = items.filter((p) => {
+        const pr = p.price !== null && p.price !== undefined ? Number(p.price) : null;
+        const hasT = Boolean(p.title && p.title !== 'منتج من الشاطر' && String(p.title).trim().length >= 2);
+        const hasD = Boolean(p.description && String(p.description).trim().length >= 3);
+        return pr !== null && !isNaN(pr) && pr > 0 && (hasT || hasD);
+      });
+      if (validItems.length > 0) {
         const beforeCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
-        const stmts = items.map((p) =>
-          env.DB.prepare(
+        const stmts = validItems.map((p) => {
+          const cartonQty = p.cartonQty || extractCartonQty(`${p.title || ''}\n${p.description || ''}`);
+          return env.DB.prepare(
             `INSERT INTO products (
               id, message_id, channel, telegram_url, title, description, search_text,
-              code, price, old_price, discount_percent, category, is_offer, is_imported,
+              code, carton_qty, price, old_price, discount_percent, category, is_offer, is_imported,
               remote_images, date, date_ms, views
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               title=excluded.title, description=excluded.description, search_text=excluded.search_text,
-              code=excluded.code, price=excluded.price, old_price=excluded.old_price,
+              code=excluded.code, carton_qty=excluded.carton_qty, price=excluded.price, old_price=excluded.old_price,
               discount_percent=excluded.discount_percent, category=excluded.category,
               is_offer=excluded.is_offer, is_imported=excluded.is_imported,
               remote_images=excluded.remote_images, date=COALESCE(excluded.date, products.date),
@@ -576,9 +607,10 @@ export default {
             p.telegramUrl || '',
             p.title,
             p.description || '',
-            normalizeArabic(`${p.title} ${p.code || ''} ${p.description || ''} ${p.category || ''}`),
+            normalizeArabic(`${p.title} ${p.code || ''} ${p.description || ''} ${p.category || ''} ${cartonQty}`),
             p.code || '',
-            p.price !== null && p.price !== undefined ? Number(p.price) : null,
+            cartonQty,
+            Number(p.price),
             p.oldPrice !== null && p.oldPrice !== undefined ? Number(p.oldPrice) : null,
             Number(p.discountPercent) || 0,
             p.category || 'أخرى',
@@ -588,14 +620,14 @@ export default {
             p.date || null,
             p.date ? new Date(p.date).getTime() : null,
             p.views || ''
-          )
-        );
+          );
+        });
         for (let i = 0; i < stmts.length; i += 40) {
           await env.DB.batch(stmts.slice(i, i + 40));
         }
         const afterCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
         added = Math.max(0, afterCount - beforeCount);
-        updated = Math.max(0, items.length - added);
+        updated = Math.max(0, validItems.length - added);
       }
 
       await env.DB.prepare(
@@ -941,19 +973,19 @@ export default {
           env.DB.prepare(
             `INSERT INTO products (
               id, message_id, channel, telegram_url, title, description, search_text,
-              code, price, old_price, discount_percent, category, is_offer, is_imported,
+              code, carton_qty, price, old_price, discount_percent, category, is_offer, is_imported,
               remote_images, date, date_ms, views
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               title=excluded.title, description=excluded.description, search_text=excluded.search_text,
-              code=excluded.code, price=excluded.price, old_price=excluded.old_price,
+              code=excluded.code, carton_qty=excluded.carton_qty, price=excluded.price, old_price=excluded.old_price,
               discount_percent=excluded.discount_percent, category=excluded.category,
               is_offer=excluded.is_offer, is_imported=excluded.is_imported,
               remote_images=excluded.remote_images, date=COALESCE(excluded.date, products.date),
               date_ms=COALESCE(excluded.date_ms, products.date_ms), views=excluded.views`
           ).bind(
             p.id, p.messageId, p.channel, p.telegramUrl, p.title, p.description, p.searchText,
-            p.code, p.price, p.oldPrice, p.discountPercent, p.category, p.isOffer, p.isImported,
+            p.code, p.cartonQty || '', p.price, p.oldPrice, p.discountPercent, p.category, p.isOffer, p.isImported,
             JSON.stringify(p.remoteImages), p.date, p.dateMs, p.views
           )
         );

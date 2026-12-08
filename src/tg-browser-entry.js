@@ -263,6 +263,7 @@ async function syncPrivateChannel({
       title: parsed.title,
       description: parsed.description,
       code: parsed.code,
+      cartonQty: parsed.cartonQty || '',
       price: parsed.price,
       oldPrice: parsed.oldPrice,
       discountPercent: parsed.discountPercent,

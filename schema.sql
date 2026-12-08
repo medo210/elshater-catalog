@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS products (
   description TEXT NOT NULL DEFAULT '',
   search_text TEXT NOT NULL DEFAULT '',
   code TEXT NOT NULL DEFAULT '',
+  carton_qty TEXT NOT NULL DEFAULT '',
   price REAL,
   old_price REAL,
   discount_percent INTEGER NOT NULL DEFAULT 0,

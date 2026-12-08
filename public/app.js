@@ -414,6 +414,7 @@ function renderProducts() {
                 : ''
             }
             <h3 class="product-title" data-open-detail="${escapeHtml(p.id)}">${escapeHtml(p.effectiveTitle)}</h3>
+            ${p.cartonQty ? `<div class="card-carton-pill">📦 الكرتونة: <strong>${escapeHtml(p.cartonQty)}</strong></div>` : ''}
             <div class="product-footer-row">
               <div class="price-wrap">
                 <span class="price-current">${formatPrice(p.effectivePrice)}</span>
@@ -536,6 +537,7 @@ function openProductModal(id) {
       <div class="small muted">
         ${ch ? `📢 القناة: <strong>${escapeHtml(ch.title)}</strong> • ` : ''}
         📅 تاريخ الرسالة: <strong>${formatFullDate(p.date)}</strong>
+        ${p.cartonQty ? ` • 📦 الكرتونة: <strong>${escapeHtml(p.cartonQty)}</strong>` : ''}
       </div>
       <div class="detail-price-box">
         <span class="price-current">${formatPrice(p.effectivePrice)}</span>

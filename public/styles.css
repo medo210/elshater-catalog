@@ -701,6 +701,20 @@ button, input, select {
   object-fit: cover;
 }
 
+.card-carton-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  background: var(--gold-soft);
+  border: 1px solid #E8D5AA;
+  color: var(--gold-dark);
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
 /* ==================== IN-BROWSER TELEGRAM AUTH CARD ==================== */
 .tg-auth-card {
   background: var(--surface);
