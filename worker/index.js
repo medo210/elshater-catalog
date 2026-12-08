@@ -890,10 +890,10 @@ export default {
 
       const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
       const sort = url.searchParams.get('sort') || 'newest';
-      let orderBy = 'message_id DESC';
-      if (sort === 'price_asc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price ASC';
-      if (sort === 'price_desc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price DESC';
-      if (sort === 'discount') orderBy = 'discount_percent DESC, message_id DESC';
+      let orderBy = 'date_ms DESC, message_id DESC';
+      if (sort === 'price_asc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price ASC, date_ms DESC';
+      if (sort === 'price_desc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price DESC, date_ms DESC';
+      if (sort === 'discount') orderBy = 'discount_percent DESC, date_ms DESC';
 
       // Server-side pagination: only read 15 rows per page instead of scanning the entire table!
       const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
