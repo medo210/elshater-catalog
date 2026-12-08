@@ -473,9 +473,19 @@ export default {
 
     if (pathname === '/api/channels' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      const username = extractUsernameFromInput(body.input || body.username || '');
+      const rawInput = String(body.input || body.username || '').trim();
+      if (/t\.me\/(\+|joinchat\/)/i.test(rawInput)) {
+        return json(
+          {
+            error:
+              'ده رابط دعوة لقناة أو جروب خاص (t.me/+...) — تليجرام لا يسمح بسحب رسائل القنوات الخاصة من الويب. لازم تكون قناة عامة وليها يوزر (مثلاً: https://t.me/kayanelshater)',
+          },
+          400
+        );
+      }
+      const username = extractUsernameFromInput(rawInput);
       if (!username) {
-        return json({ error: 'من فضلك أدخل رابط قناة تليجرام صحيح (مثلاً: https://t.me/kayanelshater أو @username)' }, 400);
+        return json({ error: 'من فضلك أدخل رابط قناة تليجرام عامة صحيح (مثلاً: https://t.me/kayanelshater أو @username)' }, 400);
       }
       try {
         const info = await fetchTelegramChannelMeta(username);
@@ -841,7 +851,11 @@ export default {
       });
     }
 
-    // 6. Static Assets (public/)
+    // 6. Static Assets (public/) with SPA route fallback for /channels
+    if (pathname === '/channels' || pathname === '/channels/') {
+      const indexUrl = new URL('/index.html', request.url);
+      return env.ASSETS.fetch(new Request(indexUrl, request));
+    }
     return env.ASSETS.fetch(request);
   },
 };

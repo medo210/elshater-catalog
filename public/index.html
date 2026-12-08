@@ -17,6 +17,13 @@
       <div class="container">
         <div class="date-toolbar">
           <div class="date-presets-group">
+            <a href="/" class="btn btn-dark-outline btn-sm nav-link-btn nav-active" id="navHomeLink">
+              🏠 الرئيسية
+            </a>
+            <a href="/channels" class="btn btn-dark-outline btn-sm nav-link-btn" id="navChannelsLink">
+              📢 القنوات (<span id="channelsCountBadge">1</span>)
+            </a>
+            <span class="toolbar-sep"></span>
             <span class="toolbar-label">📅 التاريخ:</span>
             <button class="preset-btn active" data-preset="all">الكل</button>
             <button class="preset-btn" data-preset="today">اليوم</button>
@@ -36,12 +43,6 @@
             <button class="btn btn-dark-outline btn-sm" id="syncLatestBtn" title="سحب أحدث البوستات من القنوات">
               🔄 تحديث الجديد
             </button>
-            <button class="btn btn-dark-outline btn-sm" id="toggleChannelsBtn" title="إدارة قنوات التليجرام">
-              📢 القنوات (<span id="channelsCountBadge">1</span>)
-            </button>
-            <a href="/api/export/csv" class="btn btn-dark-outline btn-sm" download title="تصدير ملف Excel">
-              📥 Excel
-            </a>
           </div>
         </div>
 
@@ -57,7 +58,7 @@
             <h1>📢 إدارة قنوات التليجرام</h1>
             <p class="muted small">أضف روابط قنوات تليجرام عامة وسحب منتجاتها تلقائياً مع اسم وصورة كل قناة</p>
           </div>
-          <button class="btn btn-primary btn-sm" id="backToCatalogBtn">← العودة للمنتجات</button>
+          <a href="/" class="btn btn-primary btn-sm" id="backToCatalogBtn">← العودة للرئيسية</a>
         </div>
 
         <form id="addChannelForm" class="add-channel-card">

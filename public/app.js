@@ -142,6 +142,63 @@ async function copyCode(code, btnEl) {
   }
 }
 
+function buildCatalogUrl(overrides = {}) {
+  const f = { ...state.filters, ...overrides };
+  const page = overrides.page !== undefined ? overrides.page : state.currentPage;
+  const params = new URLSearchParams();
+  if (f.channel && f.channel !== 'all') params.set('channel', f.channel);
+  if (f.category && f.category !== 'الكل') params.set('category', f.category);
+  if (f.q) params.set('q', f.q);
+  if (f.fromDate) params.set('from', f.fromDate);
+  if (f.toDate) params.set('to', f.toDate);
+  if (f.minPrice) params.set('min', f.minPrice);
+  if (f.maxPrice) params.set('max', f.maxPrice);
+  if (f.offers) params.set('offers', '1');
+  if (f.imported) params.set('imported', '1');
+  if (f.sort && f.sort !== 'newest') params.set('sort', f.sort);
+  if (page > 1) params.set('page', String(page));
+  const qs = params.toString();
+  return qs ? `/?${qs}` : '/';
+}
+
+function syncUrl(replace = false) {
+  const url = state.view === 'channels' ? '/channels' : buildCatalogUrl();
+  if (window.location.pathname + window.location.search === url) return;
+  if (replace) history.replaceState(null, '', url);
+  else history.pushState(null, '', url);
+}
+
+function hydrateStateFromUrl() {
+  const path = window.location.pathname;
+  state.view = path === '/channels' || path === '/channels/' ? 'channels' : 'catalog';
+  const sp = new URLSearchParams(window.location.search);
+  state.filters.channel = sp.get('channel') || 'all';
+  state.filters.category = sp.get('category') || 'الكل';
+  state.filters.q = sp.get('q') || '';
+  state.filters.fromDate = sp.get('from') || '';
+  state.filters.toDate = sp.get('to') || '';
+  state.filters.minPrice = sp.get('min') || '';
+  state.filters.maxPrice = sp.get('max') || '';
+  state.filters.offers = sp.get('offers') === '1';
+  state.filters.imported = sp.get('imported') === '1';
+  state.filters.sort = sp.get('sort') || 'newest';
+  state.currentPage = Math.max(1, Number(sp.get('page')) || 1);
+
+  $('#globalSearch').value = state.filters.q;
+  $('#clearSearchBtn').classList.toggle('hidden', !state.filters.q);
+  $('#fromDateInput').value = state.filters.fromDate;
+  $('#toDateInput').value = state.filters.toDate;
+  $('#minPriceInput').value = state.filters.minPrice;
+  $('#maxPriceInput').value = state.filters.maxPrice;
+  $('#offersOnlyCheck').checked = state.filters.offers;
+  $('#importedOnlyCheck').checked = state.filters.imported;
+  $('#sortSelect').value = state.filters.sort;
+}
+
+function isPlainLeftClick(e) {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+}
+
 // ==================== API ====================
 async function fetchMeta() {
   const params = new URLSearchParams();
@@ -193,40 +250,40 @@ function renderMeta() {
        </span>`
     : '';
 
-  // Channel filter pills
+  // Channel filter pills (real <a> links for Open in New Tab!)
   const chRow = $('#channelFilterPills');
   const allChBtn = `
-    <button class="ch-filter-pill ${state.filters.channel === 'all' ? 'active' : ''}" data-ch="all">
+    <a href="${escapeHtml(buildCatalogUrl({ channel: 'all', category: 'الكل', page: 1 }))}" class="ch-filter-pill ${state.filters.channel === 'all' ? 'active' : ''}" data-ch="all">
       📢 كل القنوات
       <span class="count">${Number(stats.totalAll || stats.totalVisible || 0).toLocaleString('en-US')}</span>
-    </button>
+    </a>
   `;
   const chBtns = channels
     .map(
       (c) => `
-      <button class="ch-filter-pill ${state.filters.channel === c.username ? 'active' : ''}" data-ch="${escapeHtml(c.username)}">
+      <a href="${escapeHtml(buildCatalogUrl({ channel: c.username, category: 'الكل', page: 1 }))}" class="ch-filter-pill ${state.filters.channel === c.username ? 'active' : ''}" data-ch="${escapeHtml(c.username)}">
         ${c.avatarUrl ? `<img src="${escapeHtml(c.avatarUrl)}" alt="" />` : '📡'}
         <span>${escapeHtml(c.title)}</span>
         <span class="count">${Number(c.productCount || 0).toLocaleString('en-US')}</span>
-      </button>
+      </a>
     `
     )
     .join('');
   chRow.innerHTML = allChBtn + chBtns;
 
-  // Category pills
+  // Category pills (real <a> links!)
   const pillsWrap = $('#categoryPills');
   const allBtn = `
-    <button class="cat-pill ${state.filters.category === 'الكل' ? 'active' : ''}" data-cat="الكل">
+    <a href="${escapeHtml(buildCatalogUrl({ category: 'الكل', page: 1 }))}" class="cat-pill ${state.filters.category === 'الكل' ? 'active' : ''}" data-cat="الكل">
       الكل <span class="count">${Number(stats.totalVisible || 0).toLocaleString('en-US')}</span>
-    </button>
+    </a>
   `;
   const catBtns = categories
     .map(
       (c) => `
-      <button class="cat-pill ${state.filters.category === c.name ? 'active' : ''}" data-cat="${escapeHtml(c.name)}">
+      <a href="${escapeHtml(buildCatalogUrl({ category: c.name, page: 1 }))}" class="cat-pill ${state.filters.category === c.name ? 'active' : ''}" data-cat="${escapeHtml(c.name)}">
         ${escapeHtml(c.name)} <span class="count">${Number(c.count || 0).toLocaleString('en-US')}</span>
-      </button>
+      </a>
     `
     )
     .join('');
@@ -264,7 +321,7 @@ function renderChannelsPage() {
 
           <div class="channel-card-actions">
             <button class="btn btn-gold btn-sm" data-ch-sync="${escapeHtml(c.username)}">🔄 سحب منتجاتها</button>
-            <button class="btn btn-primary btn-sm" data-ch-view="${escapeHtml(c.username)}">👁️ عرض منتجاتها</button>
+            <a href="/?channel=${encodeURIComponent(c.username)}" class="btn btn-primary btn-sm" data-ch-view="${escapeHtml(c.username)}">👁️ عرض منتجاتها</a>
             <button class="btn btn-outline btn-sm" data-ch-toggle="${escapeHtml(c.username)}">
               ${c.enabled ? '✓ مفعّلة' : '⏸️ متوقفة'}
             </button>
@@ -277,11 +334,14 @@ function renderChannelsPage() {
     .join('');
 }
 
-function setView(view) {
+function setView(view, pushUrl = true) {
   state.view = view;
   const isChannels = view === 'channels';
   $('#channelsView').classList.toggle('hidden', !isChannels);
   $('#catalogView').classList.toggle('hidden', isChannels);
+  $('#navHomeLink').classList.toggle('nav-active', !isChannels);
+  $('#navChannelsLink').classList.toggle('nav-active', isChannels);
+  if (pushUrl) syncUrl(false);
   if (isChannels) {
     renderChannelsPage();
   }
@@ -403,12 +463,14 @@ function renderPagination() {
     pages.push(totalPages);
   }
 
-  let html = `<button class="page-btn" data-page="${cur - 1}" ${cur === 1 ? 'disabled' : ''}>السابق</button>`;
+  const prevHref = cur > 1 ? buildCatalogUrl({ page: cur - 1 }) : '#';
+  const nextHref = cur < totalPages ? buildCatalogUrl({ page: cur + 1 }) : '#';
+  let html = `<a href="${escapeHtml(prevHref)}" class="page-btn ${cur === 1 ? 'disabled' : ''}" data-page="${cur - 1}">السابق</a>`;
   for (const p of pages) {
     if (p === '...') html += `<span class="page-ellipsis">...</span>`;
-    else html += `<button class="page-btn ${p === cur ? 'active' : ''}" data-page="${p}">${p}</button>`;
+    else html += `<a href="${escapeHtml(buildCatalogUrl({ page: p }))}" class="page-btn ${p === cur ? 'active' : ''}" data-page="${p}">${p}</a>`;
   }
-  html += `<button class="page-btn" data-page="${cur + 1}" ${cur === totalPages ? 'disabled' : ''}>التالي</button>`;
+  html += `<a href="${escapeHtml(nextHref)}" class="page-btn ${cur === totalPages ? 'disabled' : ''}" data-page="${cur + 1}">التالي</a>`;
   wrap.innerHTML = html;
 }
 
@@ -775,11 +837,29 @@ function applyPreset(preset) {
 }
 
 function bindEvents() {
-  // Toggle Channels Page
-  $('#toggleChannelsBtn').addEventListener('click', () => {
-    setView(state.view === 'channels' ? 'catalog' : 'channels');
+  // Real nav links (left-click SPA, right-click / ctrl-click native new tab!)
+  $('#navHomeLink').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    setView('catalog', true);
   });
-  $('#backToCatalogBtn').addEventListener('click', () => setView('catalog'));
+  $('#navChannelsLink').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    setView('channels', true);
+  });
+  $('#backToCatalogBtn').addEventListener('click', (e) => {
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
+    setView('catalog', true);
+  });
+
+  window.addEventListener('popstate', async () => {
+    hydrateStateFromUrl();
+    setView(state.view, false);
+    await fetchMeta();
+    if (state.view === 'catalog') await fetchProducts(false);
+  });
 
   // Add Channel Form
   $('#addChannelForm').addEventListener('submit', async (e) => {
@@ -826,9 +906,12 @@ function bindEvents() {
 
     const viewBtn = e.target.closest('[data-ch-view]');
     if (viewBtn) {
+      if (!isPlainLeftClick(e)) return;
+      e.preventDefault();
       state.filters.channel = viewBtn.dataset.chView;
       state.filters.category = 'الكل';
-      setView('catalog');
+      state.currentPage = 1;
+      setView('catalog', true);
       await fetchMeta();
       await fetchProducts(true);
       return;
@@ -886,9 +969,12 @@ function bindEvents() {
   // Channel Filter Pills in Catalog
   $('#channelFilterPills').addEventListener('click', async (e) => {
     const btn = e.target.closest('.ch-filter-pill');
-    if (!btn) return;
+    if (!btn || !isPlainLeftClick(e)) return;
+    e.preventDefault();
     state.filters.channel = btn.dataset.ch;
     state.filters.category = 'الكل';
+    state.currentPage = 1;
+    syncUrl(false);
     await fetchMeta();
     await fetchProducts(true);
   });
@@ -944,8 +1030,11 @@ function bindEvents() {
   // Category pills
   $('#categoryPills').addEventListener('click', (e) => {
     const btn = e.target.closest('.cat-pill');
-    if (!btn) return;
+    if (!btn || !isPlainLeftClick(e)) return;
+    e.preventDefault();
     state.filters.category = btn.dataset.cat;
+    state.currentPage = 1;
+    syncUrl(false);
     $$('#categoryPills .cat-pill').forEach((b) => b.classList.toggle('active', b === btn));
     fetchProducts(true);
   });
@@ -1035,13 +1124,19 @@ function bindEvents() {
     }
   });
 
-  // Pagination
+  // Pagination (real <a> links — left-click SPA, right-click opens exact page in new tab!)
   $('#paginationWrap').addEventListener('click', (e) => {
     const btn = e.target.closest('.page-btn');
-    if (!btn || btn.disabled) return;
+    if (!btn || btn.classList.contains('disabled')) {
+      if (btn) e.preventDefault();
+      return;
+    }
+    if (!isPlainLeftClick(e)) return;
+    e.preventDefault();
     const page = Number(btn.dataset.page);
     if (!page || page === state.currentPage) return;
     state.currentPage = page;
+    syncUrl(false);
     renderProducts();
     renderPagination();
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1051,8 +1146,10 @@ function bindEvents() {
 // ==================== INIT ====================
 async function init() {
   bindEvents();
+  hydrateStateFromUrl();
+  setView(state.view, false);
   await fetchMeta();
-  await fetchProducts(true);
+  await fetchProducts(false);
 }
 
 init();
