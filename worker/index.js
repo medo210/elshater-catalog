@@ -194,8 +194,11 @@ function extractTitleAndDescription(rawText) {
 }
 
 function parseTelegramHtmlPage(html, channel) {
-  const moreMatch = html.match(/class="tme_messages_more[^"]*"[^>]*href="[^"]*before=(\d+)/);
-  const nextBeforeId = moreMatch ? Number(moreMatch[1]) : null;
+  const moreMatch =
+    html.match(/tme_messages_more[^>]*href="[^"]*before=(\d+)/) ||
+    html.match(/href="\/s\/[^"]*[?&]before=(\d+)"/) ||
+    html.match(/data-before="(\d+)"/);
+  let nextBeforeId = moreMatch ? Number(moreMatch[1]) : null;
 
   // Split by message wrap blocks
   const blocks = html.split('<div class="tgme_widget_message_wrap');
@@ -279,6 +282,11 @@ function parseTelegramHtmlPage(html, channel) {
   }
   for (const p of posts) {
     p.dateMs = p.date ? new Date(p.date).getTime() : null;
+  }
+
+  // Fallback: if Telegram HTML didn't match before= link, paginate from oldest messageId on this page
+  if (!nextBeforeId && posts.length > 0) {
+    nextBeforeId = posts[posts.length - 1].messageId;
   }
 
   return { posts, nextBeforeId };
