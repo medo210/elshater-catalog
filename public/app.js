@@ -1,4 +1,4 @@
-const PAGE_SIZE = 15;
+const PAGE_SIZE = 30;
 
 const state = {
   view: 'catalog', // 'catalog' | 'channels'
@@ -407,23 +407,18 @@ function renderProducts() {
             ${p.displayImages.length > 1 ? `<span class="photo-count-badge">📷 ${p.displayImages.length}</span>` : ''}
           </div>
           <div class="product-body">
-            <div class="product-meta-row">
-              <span class="product-cat">${escapeHtml(p.effectiveCategory)}</span>
+            <div class="card-channel-frame">
+              <div class="card-channel-tag">
+                ${ch?.avatarUrl ? `<img src="${escapeHtml(ch.avatarUrl)}" alt="" />` : '📢'}
+                <span title="${escapeHtml(ch?.title || p.channel)}">${escapeHtml(ch?.title || p.channel)}</span>
+              </div>
               ${
                 p.code
                   ? `<button type="button" class="code-copy-btn" data-copy-code="${escapeHtml(p.code)}" title="اضغط لنسخ الكود">📋 ${escapeHtml(p.code)}</button>`
                   : ''
               }
             </div>
-            ${
-              showChannelTag && ch
-                ? `<div class="card-channel-tag">
-                     ${ch.avatarUrl ? `<img src="${escapeHtml(ch.avatarUrl)}" alt="" />` : '📢'}
-                     <span>${escapeHtml(ch.title)}</span>
-                   </div>`
-                : ''
-            }
-            <h3 class="product-title" data-open-detail="${escapeHtml(p.id)}">${escapeHtml(p.effectiveTitle)}</h3>
+            <h3 class="product-title" data-open-detail="${escapeHtml(p.id)}" title="${escapeHtml(p.effectiveTitle)}">${escapeHtml(p.effectiveTitle)}</h3>
             ${p.cartonQty ? `<div class="card-carton-pill">📦 الكرتونة: <strong>${escapeHtml(p.cartonQty)}</strong></div>` : ''}
             <div class="product-footer-row">
               <div class="price-wrap">
@@ -433,7 +428,7 @@ function renderProducts() {
               <div class="card-action-btns">
                 <button type="button" class="btn-card-details" data-open-detail="${escapeHtml(p.id)}">📄 تفاصيل</button>
                 <a href="${escapeHtml(p.telegramUrl)}" target="_blank" rel="noopener" class="btn-card-tg">
-                  <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+                  <svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
                   تليجرام
                 </a>
               </div>

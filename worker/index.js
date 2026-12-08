@@ -97,16 +97,27 @@ function classifyCategory(text) {
 }
 
 function stripEmojisAndDecor(str = '') {
-  return str
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
+  return String(str)
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#\d+;/g, ' ')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}]/gu, '')
     .replace(/^[\s•·\-–—:*#!؟]+/, '')
     .replace(/[\s•·\-–—:*#!؟]+$/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
+function isGreetingOrFillerLine(line = '') {
+  const norm = normalizeArabic(stripEmojisAndDecor(line));
+  if (!norm) return true;
+  return /^(رمضان\s*كريم|كل\s*عام\s*وانتم\s*بخير|كل\s*سنه\s*وانتم\s*طيبين|جمعه\s*مباركه|صباح\s*الخير|مساء\s*الخير|السلام\s*عليكم|بسم\s*الله|اللهم\s*صل|اهلا\s*بكم|جديدنا|وصل\s*حديثا|عرض\s*خاص|عروض\s*الشاطر|عروض\s*رمضان|تخفيضات|خصومات|متاح\s*الان|متوفر\s*الان)$/.test(norm);
+}
+
 function decodeHtmlEntities(str = '') {
   return str
+    .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -203,11 +214,10 @@ function extractTitleAndDescription(rawText) {
     return true;
   });
 
-  const meaningfulLine = contentLines.find((line) => hasMeaningfulNameOrDesc(line, ''));
+  const meaningfulLine = contentLines.find(
+    (line) => !isGreetingOrFillerLine(line) && hasMeaningfulNameOrDesc(line, '')
+  );
   let rawTitle = meaningfulLine || contentLines[0] || '';
-  if (stripEmojisAndDecor(rawTitle).length < 4 && contentLines[1] && hasMeaningfulNameOrDesc(contentLines[1], '')) {
-    rawTitle = contentLines[1];
-  }
   let title = stripEmojisAndDecor(rawTitle);
   if (title.includes('..') && title.indexOf('..') >= 12) {
     title = title.split('..')[0].trim();
@@ -652,13 +662,19 @@ export default {
           badIds.push(r.id);
           continue;
         }
-        // If current title is just price+carton (e.g. "!!47ج كرتونه 60ق!!"), pull the real title from description!
-        if (!hasMeaningfulNameOrDesc(r.title || '', '')) {
-          const { title: fixedTitle } = extractTitleAndDescription(r.description || '');
+        // Repair titles that contain &nbsp;/emojis, greetings ("رمضان كريم"), or only price+carton
+        const needsRepair =
+          !hasMeaningfulNameOrDesc(r.title || '', '') ||
+          isGreetingOrFillerLine(r.title || '') ||
+          /&nbsp;|&#\d+;/i.test(r.title || '') ||
+          /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(r.title || '');
+        if (needsRepair) {
+          const cleanDesc = decodeHtmlEntities(r.description || '');
+          const { title: fixedTitle } = extractTitleAndDescription(cleanDesc || r.title || '');
           if (fixedTitle && hasMeaningfulNameOrDesc(fixedTitle, '')) {
-            const newCat = classifyCategory(`${fixedTitle} ${r.description || ''}`);
-            const newSearch = normalizeArabic(`${fixedTitle} ${r.code || ''} ${r.description || ''} ${newCat} ${r.carton_qty || ''}`);
-            toFix.push({ id: r.id, title: fixedTitle, category: newCat, searchText: newSearch });
+            const newCat = classifyCategory(`${fixedTitle} ${cleanDesc}`);
+            const newSearch = normalizeArabic(`${fixedTitle} ${r.code || ''} ${cleanDesc} ${newCat} ${r.carton_qty || ''}`);
+            toFix.push({ id: r.id, title: fixedTitle, description: cleanDesc, category: newCat, searchText: newSearch });
           }
         }
       }
@@ -670,8 +686,8 @@ export default {
         const chunk = toFix.slice(i, i + 40);
         await env.DB.batch(
           chunk.map((x) =>
-            env.DB.prepare('UPDATE products SET title = ?, category = ?, search_text = ? WHERE id = ?')
-              .bind(x.title, x.category, x.searchText, x.id)
+            env.DB.prepare('UPDATE products SET title = ?, description = ?, category = ?, search_text = ? WHERE id = ?')
+              .bind(x.title, x.description, x.category, x.searchText, x.id)
           )
         );
       }
