@@ -265,7 +265,13 @@ async function ensureDefaultChannel(env) {
 }
 
 function formatChannelRow(row, countMap) {
-  const avatarUrl = row.avatar ? `/api/img?url=${encodeURIComponent(row.avatar)}` : '';
+  let avatarUrl = '';
+  if (row.avatar) {
+    avatarUrl = row.avatar.startsWith('/api/')
+      ? row.avatar
+      : `/api/img?url=${encodeURIComponent(row.avatar)}`;
+  }
+  const isPrivate = row.username.startsWith('priv_');
   return {
     username: row.username,
     title: row.title,
@@ -273,10 +279,11 @@ function formatChannelRow(row, countMap) {
     avatarUrl,
     subscribers: row.subscribers || '',
     enabled: Boolean(row.enabled),
+    isPrivate,
     lastSyncAt: row.last_sync_at || null,
     addedAt: row.added_at || null,
     productCount: countMap[row.username] || 0,
-    telegramUrl: `https://t.me/${row.username}`,
+    telegramUrl: isPrivate ? '' : `https://t.me/${row.username}`,
   };
 }
 
@@ -385,7 +392,9 @@ function rowToProduct(row) {
   try {
     remoteImages = JSON.parse(row.remote_images || '[]');
   } catch {}
-  const displayImages = remoteImages.map((u) => `/api/img?url=${encodeURIComponent(u)}`);
+  const displayImages = remoteImages.map((u) =>
+    u.startsWith('/api/') ? u : `/api/img?url=${encodeURIComponent(u)}`
+  );
   return {
     id: row.id,
     messageId: row.message_id,
@@ -456,6 +465,137 @@ export default {
       } catch {
         return new Response('Invalid URL', { status: 400 });
       }
+    }
+
+    // 1.2 Edge-cached D1 Media serving (for private channel images & avatars)
+    if (pathname.startsWith('/api/media/') && request.method === 'GET') {
+      const key = decodeURIComponent(pathname.slice('/api/media/'.length));
+      if (!key) return new Response('Not found', { status: 404 });
+
+      const cache = caches.default;
+      const cacheKey = new Request(request.url, request);
+      const cached = await cache.match(cacheKey);
+      if (cached) return cached;
+
+      const row = await env.DB.prepare('SELECT content_type, data FROM media WHERE key = ?')
+        .bind(key)
+        .first();
+      if (!row || !row.data) return new Response('Not found', { status: 404 });
+
+      const bytes = row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data);
+      const resp = new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': row.content_type || 'image/jpeg',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      });
+      await cache.put(cacheKey, resp.clone());
+      return resp;
+    }
+
+    // 1.3 Protected Private Sync Upload APIs (used by local GramJS script)
+    if (pathname === '/api/private/media' && request.method === 'POST') {
+      const auth = request.headers.get('Authorization') || '';
+      if (!env.SYNC_SECRET || auth !== `Bearer ${env.SYNC_SECRET}`) {
+        return json({ error: 'Unauthorized' }, 401);
+      }
+      const key = (url.searchParams.get('key') || '').trim();
+      if (!key) return json({ error: 'Missing key' }, 400);
+      const contentType = request.headers.get('Content-Type') || 'image/jpeg';
+      const buf = new Uint8Array(await request.arrayBuffer());
+      if (buf.byteLength === 0) return json({ error: 'Empty body' }, 400);
+
+      await env.DB.prepare(
+        `INSERT INTO media (key, content_type, data) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET content_type=excluded.content_type, data=excluded.data`
+      ).bind(key, contentType, buf).run();
+
+      return json({ ok: true, url: `/api/media/${encodeURIComponent(key)}` });
+    }
+
+    if (pathname === '/api/private/import' && request.method === 'POST') {
+      const auth = request.headers.get('Authorization') || '';
+      if (!env.SYNC_SECRET || auth !== `Bearer ${env.SYNC_SECRET}`) {
+        return json({ error: 'Unauthorized' }, 401);
+      }
+      const body = await request.json().catch(() => ({}));
+      const ch = body.channel;
+      const items = Array.isArray(body.products) ? body.products : [];
+      const nowIso = new Date().toISOString();
+
+      if (ch && ch.username) {
+        await env.DB.prepare(
+          `INSERT INTO channels (username, title, avatar, subscribers, enabled, last_sync_at, added_at)
+           VALUES (?, ?, ?, ?, 1, ?, ?)
+           ON CONFLICT(username) DO UPDATE SET
+             title=excluded.title,
+             avatar=CASE WHEN excluded.avatar != '' THEN excluded.avatar ELSE channels.avatar END,
+             subscribers=CASE WHEN excluded.subscribers != '' THEN excluded.subscribers ELSE channels.subscribers END,
+             last_sync_at=excluded.last_sync_at`
+        ).bind(
+          ch.username,
+          ch.title || ch.username,
+          ch.avatar || '',
+          ch.subscribers || '',
+          nowIso,
+          nowIso
+        ).run();
+      }
+
+      let added = 0;
+      let updated = 0;
+      if (items.length > 0) {
+        const beforeCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+        const stmts = items.map((p) =>
+          env.DB.prepare(
+            `INSERT INTO products (
+              id, message_id, channel, telegram_url, title, description, search_text,
+              code, price, old_price, discount_percent, category, is_offer, is_imported,
+              remote_images, date, date_ms, views
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              title=excluded.title, description=excluded.description, search_text=excluded.search_text,
+              code=excluded.code, price=excluded.price, old_price=excluded.old_price,
+              discount_percent=excluded.discount_percent, category=excluded.category,
+              is_offer=excluded.is_offer, is_imported=excluded.is_imported,
+              remote_images=excluded.remote_images, date=COALESCE(excluded.date, products.date),
+              date_ms=COALESCE(excluded.date_ms, products.date_ms), views=excluded.views`
+          ).bind(
+            p.id,
+            Number(p.messageId) || 0,
+            p.channel,
+            p.telegramUrl || '',
+            p.title,
+            p.description || '',
+            normalizeArabic(`${p.title} ${p.code || ''} ${p.description || ''} ${p.category || ''}`),
+            p.code || '',
+            p.price !== null && p.price !== undefined ? Number(p.price) : null,
+            p.oldPrice !== null && p.oldPrice !== undefined ? Number(p.oldPrice) : null,
+            Number(p.discountPercent) || 0,
+            p.category || 'أخرى',
+            p.isOffer ? 1 : 0,
+            p.isImported ? 1 : 0,
+            JSON.stringify(p.images || []),
+            p.date || null,
+            p.date ? new Date(p.date).getTime() : null,
+            p.views || ''
+          )
+        );
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40));
+        }
+        const afterCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+        added = Math.max(0, afterCount - beforeCount);
+        updated = Math.max(0, items.length - added);
+      }
+
+      await env.DB.prepare(
+        `INSERT INTO meta (key, value) VALUES ('lastSyncAt', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+      ).bind(nowIso).run();
+
+      const totalProducts = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+      return json({ ok: true, added, updated, totalProducts });
     }
 
     // 1.5 CHANNELS CRUD API
@@ -666,7 +806,24 @@ export default {
     if (pathname === '/api/sync/batch' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const mode = body.mode || 'latest';
-      const channel = extractUsernameFromInput(body.channel || 'kayanelshater') || 'kayanelshater';
+      const rawCh = String(body.channel || 'kayanelshater').trim().toLowerCase();
+      if (rawCh.startsWith('priv_')) {
+        const totalProducts = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+        return json({
+          ok: true,
+          channel: rawCh,
+          pagesFetched: 0,
+          scannedPosts: 0,
+          matchedInRange: 0,
+          added: 0,
+          updated: 0,
+          currentDate: null,
+          nextBeforeId: null,
+          done: true,
+          totalProducts,
+        });
+      }
+      const channel = extractUsernameFromInput(rawCh) || 'kayanelshater';
       const fromDate = body.fromDate || null;
       const toDate = body.toDate || null;
       const pagesPerBatch = Math.min(8, Math.max(1, Number(body.pagesPerBatch) || 6));

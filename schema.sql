@@ -39,3 +39,9 @@ CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS media (
+  key TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL DEFAULT 'image/jpeg',
+  data BLOB NOT NULL
+);

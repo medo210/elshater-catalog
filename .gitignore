@@ -3,5 +3,7 @@ node_modules/
 public/images/products/
 data/
 seed_*.sql
+.env.local
+.tg-session.json
 *.log
 .DS_Store
