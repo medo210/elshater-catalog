@@ -179,6 +179,20 @@ function extractCartonQty(rawText) {
   return '';
 }
 
+function hasMeaningfulNameOrDesc(title = '', description = '') {
+  const combined = toWesternDigits(`${title}\n${description}`)
+    .replace(/#[^\s]+/g, ' ')
+    .replace(/منتج\s+من\s+الشاطر/g, ' ')
+    .replace(/(?:السعر|سعر|الكود|كود|code|جنيه|ج\.م|فقط|بس|بدلاً|بدلا|بدل|قبل|الخصم|الكرتون[ةه]|كرتون[ةه]|الشد|شد|قطع[ةه]|القطع|عدد|العدد|فيها|دست[ةه]|شحن|لجميع|المحافظات|LE|EGP)/gi, ' ')
+    .replace(/(?:^|[\s\d])[جق](?=$|[\s\d!?.،,:;\-–—])/g, ' ')
+    .replace(/[\d.,!?:;\/\\\-–—_+*=()[\]{}"'<>•·|~`^$%@#]/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const letters = combined.match(/[\u0600-\u06FFa-zA-Z]/g) || [];
+  return letters.length >= 3;
+}
+
 function extractTitleAndDescription(rawText) {
   const lines = rawText.split('\n').map((l) => l.trim()).filter(Boolean);
   const contentLines = lines.filter((line) => {
@@ -358,9 +372,7 @@ function parseTelegramHtmlPage(html, channel) {
     const isOffer = /عرض_الشاطر|عرض\s+خاص|خصم|بدلا?\s*من|بدل\s+\d/.test(rawText) || Boolean(oldPrice);
     const isImported = /مستورد|مستزرد/.test(rawText);
     const category = classifyCategory(`${title} ${description}`);
-    const hasRealTitle = Boolean(title && title !== 'منتج من الشاطر' && title.trim().length >= 2);
-    const hasRealDesc = Boolean(description && description.trim().length >= 3);
-    const isProduct = photos.length > 0 && price !== null && price > 0 && (hasRealTitle || hasRealDesc);
+    const isProduct = photos.length > 0 && price !== null && price > 0 && hasMeaningfulNameOrDesc(title, description);
     const productId = channel === 'kayanelshater' ? String(messageId) : `${channel}:${messageId}`;
 
     posts.push({
@@ -576,12 +588,10 @@ export default {
 
       let added = 0;
       let updated = 0;
-      // Enforce mandatory price > 0 and title/description on private imports too
+      // Enforce mandatory price > 0 and meaningful name/description on private imports too
       const validItems = items.filter((p) => {
         const pr = p.price !== null && p.price !== undefined ? Number(p.price) : null;
-        const hasT = Boolean(p.title && p.title !== 'منتج من الشاطر' && String(p.title).trim().length >= 2);
-        const hasD = Boolean(p.description && String(p.description).trim().length >= 3);
-        return pr !== null && !isNaN(pr) && pr > 0 && (hasT || hasD);
+        return pr !== null && !isNaN(pr) && pr > 0 && hasMeaningfulNameOrDesc(p.title || '', p.description || '');
       });
       if (validItems.length > 0) {
         const beforeCount = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
@@ -636,6 +646,24 @@ export default {
 
       const totalProducts = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
       return json({ ok: true, added, updated, totalProducts });
+    }
+
+    // 1.35 Maintenance cleanup endpoint (removes any saved products lacking price or real name/description)
+    if (pathname === '/api/maintenance/cleanup' && request.method === 'POST') {
+      const { results } = await env.DB.prepare('SELECT id, title, description, price FROM products').all();
+      const badIds = [];
+      for (const r of results || []) {
+        const pr = r.price !== null && r.price !== undefined ? Number(r.price) : null;
+        if (pr === null || isNaN(pr) || pr <= 0 || !hasMeaningfulNameOrDesc(r.title || '', r.description || '')) {
+          badIds.push(r.id);
+        }
+      }
+      for (let i = 0; i < badIds.length; i += 40) {
+        const chunk = badIds.slice(i, i + 40);
+        await env.DB.batch(chunk.map((id) => env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id)));
+      }
+      const remaining = (await env.DB.prepare('SELECT COUNT(*) AS c FROM products').first())?.c || 0;
+      return json({ ok: true, deleted: badIds.length, remaining });
     }
 
     // 1.4 Fast existing message IDs & saved range lookup for a channel (enables instant skip & smart gap-jump)
