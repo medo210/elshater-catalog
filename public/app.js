@@ -250,11 +250,12 @@ function isPlainLeftClick(e) {
 }
 
 // ==================== API ====================
-async function fetchMeta() {
+async function fetchMeta(fresh = false) {
   const params = new URLSearchParams();
   if (state.filters.channel && state.filters.channel !== 'all') {
     params.set('channel', state.filters.channel);
   }
+  if (fresh) params.set('fresh', '1');
   const qs = params.toString();
   const res = await fetch(`/api/meta${qs ? `?${qs}` : ''}`);
   state.meta = await res.json();
@@ -263,6 +264,25 @@ async function fetchMeta() {
   renderMeta();
   if (state.view === 'channels') renderChannelsPage();
   if (state.view === 'blocked') renderBlockedPage();
+}
+
+function getKnownTotalFromMeta() {
+  if (!state.meta?.stats) return null;
+  const f = state.filters;
+  if (f.q || f.fromDate || f.toDate || f.minPrice || f.maxPrice || f.offers || f.imported || (f.category && f.category !== 'الكل')) {
+    return null;
+  }
+  if (state.tab === 'favorites') {
+    return f.channel === 'all' ? state.meta.stats.totalFavorites : null;
+  }
+  if (state.tab === 'archive') {
+    return f.channel === 'all' ? state.meta.stats.totalArchived : null;
+  }
+  if (f.channel && f.channel !== 'all') {
+    const ch = state.channels.find((c) => c.username === f.channel);
+    return ch ? ch.productCount : null;
+  }
+  return state.meta.stats.totalAll;
 }
 
 async function fetchProducts(resetPage = true) {
@@ -283,10 +303,13 @@ async function fetchProducts(resetPage = true) {
   params.set('page', String(state.currentPage));
   params.set('limit', String(PAGE_SIZE));
 
+  const knownTotal = getKnownTotalFromMeta();
+  if (knownTotal !== null) params.set('skipCount', '1');
+
   const res = await fetch(`/api/products?${params.toString()}`);
   const data = await res.json();
   state.products = data.products || [];
-  state.totalProducts = data.total ?? state.products.length;
+  state.totalProducts = data.total !== null && data.total !== undefined ? data.total : (knownTotal ?? state.products.length);
   renderProducts();
   renderPagination();
   updateResetButton();

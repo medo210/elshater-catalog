@@ -936,8 +936,16 @@ export default {
       return json({ ok: true });
     }
 
-    // 2. GET /api/meta (optimized: removed unused categories GROUP BY & merged stats)
+    // 2. GET /api/meta (Edge-cached 60s unless ?fresh=1; slashes D1 reads on page loads!)
     if (pathname === '/api/meta') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      const cache = caches.default;
+      const cacheKey = new Request(url.origin + '/api/meta' + (url.searchParams.get('channel') ? `?channel=${url.searchParams.get('channel')}` : ''));
+      if (!fresh) {
+        const cached = await cache.match(cacheKey);
+        if (cached) return cached;
+      }
+
       await ensureDefaultChannel(env);
       const selectedChannel = (url.searchParams.get('channel') || '').trim().toLowerCase();
       const hasChFilter = selectedChannel && selectedChannel !== 'all';
@@ -966,7 +974,7 @@ export default {
         try { return JSON.parse(metaMap.blockedKeywords || '[]'); } catch { return []; }
       })();
 
-      return json({
+      const payload = {
         settings: {
           storeName: 'الشاطر للأدوات المنزلية',
           channelUsername: 'kayanelshater',
@@ -986,7 +994,17 @@ export default {
           minPrice: 0,
           maxPrice: 10000,
         },
+      };
+
+      const resp = new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=60',
+        },
       });
+      await cache.put(cacheKey, resp.clone());
+      return resp;
     }
 
     // 3. GET /api/products
@@ -1066,10 +1084,19 @@ export default {
       if (sort === 'price_desc') orderBy = 'CASE WHEN price IS NULL THEN 1 ELSE 0 END, price DESC, date_ms DESC';
       if (sort === 'discount') orderBy = 'discount_percent DESC, date_ms DESC';
 
-      // Server-side pagination: only read 15 rows per page instead of scanning the entire table!
+      // Server-side pagination: only read 30 rows per page; skip COUNT(*) when frontend already knows total from /api/meta!
       const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
-      const limit = Math.min(60, Math.max(1, Number(url.searchParams.get('limit')) || 15));
+      const limit = Math.min(60, Math.max(1, Number(url.searchParams.get('limit')) || 30));
       const offset = (page - 1) * limit;
+      const skipCount = url.searchParams.get('skipCount') === '1';
+
+      if (skipCount) {
+        const pageRes = await env.DB.prepare(`SELECT * FROM products ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+          .bind(...binds, limit, offset)
+          .all();
+        const products = (pageRes.results || []).map(rowToProduct);
+        return json({ total: null, page, limit, products });
+      }
 
       const [pageRes, countRes] = await Promise.all([
         env.DB.prepare(`SELECT * FROM products ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
