@@ -29,6 +29,9 @@ CREATE INDEX IF NOT EXISTS idx_products_price ON products(price);
 CREATE INDEX IF NOT EXISTS idx_products_channel ON products(channel);
 CREATE INDEX IF NOT EXISTS idx_products_favorite ON products(is_favorite);
 CREATE INDEX IF NOT EXISTS idx_products_archived ON products(is_archived);
+CREATE INDEX IF NOT EXISTS idx_products_arch_date ON products(is_archived, date_ms DESC, message_id DESC);
+CREATE INDEX IF NOT EXISTS idx_products_arch_ch_date ON products(is_archived, channel, date_ms DESC, message_id DESC);
+CREATE INDEX IF NOT EXISTS idx_products_fav_arch_date ON products(is_favorite, is_archived, date_ms DESC);
 
 CREATE TABLE IF NOT EXISTS channels (
   username TEXT PRIMARY KEY,

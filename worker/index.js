@@ -936,22 +936,13 @@ export default {
       return json({ ok: true });
     }
 
-    // 2. GET /api/meta
+    // 2. GET /api/meta (optimized: removed unused categories GROUP BY & merged stats)
     if (pathname === '/api/meta') {
       await ensureDefaultChannel(env);
       const selectedChannel = (url.searchParams.get('channel') || '').trim().toLowerCase();
       const hasChFilter = selectedChannel && selectedChannel !== 'all';
 
-      const catSql = hasChFilter
-        ? 'SELECT category AS name, COUNT(*) AS count FROM products WHERE channel = ? GROUP BY category ORDER BY count DESC'
-        : 'SELECT category AS name, COUNT(*) AS count FROM products GROUP BY category ORDER BY count DESC';
-      const statsSql = hasChFilter
-        ? 'SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products WHERE channel = ?'
-        : 'SELECT COUNT(*) AS totalVisible, SUM(is_offer) AS totalOffers, MIN(price) AS minPrice, MAX(price) AS maxPrice FROM products';
-
-      const [catRows, statsRow, metaRows, chRows, chCounts, tabCounts] = await Promise.all([
-        hasChFilter ? env.DB.prepare(catSql).bind(selectedChannel).all() : env.DB.prepare(catSql).all(),
-        hasChFilter ? env.DB.prepare(statsSql).bind(selectedChannel).first() : env.DB.prepare(statsSql).first(),
+      const [metaRows, chRows, chCounts, tabCounts] = await Promise.all([
         env.DB.prepare('SELECT key, value FROM meta').all(),
         env.DB.prepare('SELECT * FROM channels ORDER BY added_at ASC').all(),
         env.DB.prepare('SELECT channel, COUNT(*) AS c FROM products WHERE is_archived = 0 GROUP BY channel').all(),
@@ -983,17 +974,17 @@ export default {
         },
         channels,
         blockedKeywords,
-        categories: catRows.results || [],
+        categories: [],
         allCategories: CATEGORIES.map((c) => c.name).concat(['أخرى']),
         stats: {
           totalAll: grandTotal,
-          totalVisible: statsRow?.totalVisible || 0,
-          totalOffers: statsRow?.totalOffers || 0,
+          totalVisible: hasChFilter ? (countMap[selectedChannel] || 0) : grandTotal,
+          totalOffers: 0,
           totalFavorites: tabCounts?.favCount || 0,
           totalArchived: tabCounts?.archCount || 0,
           totalBlockedKeywords: blockedKeywords.length,
-          minPrice: statsRow?.minPrice || 0,
-          maxPrice: statsRow?.maxPrice || 10000,
+          minPrice: 0,
+          maxPrice: 10000,
         },
       });
     }
