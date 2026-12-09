@@ -464,7 +464,7 @@ async function saveBlockedKeywords(newList, applyNow = true) {
     if (!res.ok) throw new Error(data.error || 'فشل الحفظ');
     state.blockedKeywords = data.keywords || [];
     renderBlockedPage();
-    await fetchMeta();
+    await fetchMeta(true);
     if (applyNow) {
       msgEl.textContent =
         data.archivedNow > 0
@@ -478,6 +478,19 @@ async function saveBlockedKeywords(newList, applyNow = true) {
   } catch (err) {
     showToast(`❌ ${err.message}`);
   }
+}
+
+async function loadFreshBlockedKeywords() {
+  try {
+    const res = await fetch('/api/blocked', { cache: 'no-store' });
+    const data = await res.json();
+    if (Array.isArray(data.keywords)) {
+      state.blockedKeywords = data.keywords;
+      renderBlockedPage();
+      const blockedBadge = $('#blockedCountBadge');
+      if (blockedBadge) blockedBadge.textContent = state.blockedKeywords.length;
+    }
+  } catch {}
 }
 
 function setView(view, pushUrl = true, tab = null) {
@@ -496,7 +509,10 @@ function setView(view, pushUrl = true, tab = null) {
   $('#navBlockedLink').classList.toggle('nav-active', isBlocked);
   if (pushUrl) syncUrl(false);
   if (isChannels) renderChannelsPage();
-  if (isBlocked) renderBlockedPage();
+  if (isBlocked) {
+    renderBlockedPage();
+    loadFreshBlockedKeywords();
+  }
 }
 
 // ==================== RENDER PRODUCTS ====================
@@ -1200,7 +1216,7 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
     progress.phase = batchCancelRequested ? 'cancelled' : 'done';
     renderSyncStatus(progress);
     showToast(`تم السحب! جديد: ${progress.added} منتج ✓`);
-    await fetchMeta();
+    await fetchMeta(true);
     await fetchProducts(true);
   } catch (err) {
     progress.running = false;
