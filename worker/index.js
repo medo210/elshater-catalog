@@ -492,16 +492,19 @@ function escapeRegex(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesBlockedKeyword(text, normalizedKeywords) {
-  if (!normalizedKeywords || normalizedKeywords.length === 0) return false;
-  const norm = normalizeArabic(text || '');
-  for (const kw of normalizedKeywords) {
-    if (!kw) continue;
-    // Match whole word/phrase (with optional leading "ال") so "طقم حلل" never matches "أطقم حلل" and "براد" never matches "مبرد"
-    const rx = new RegExp(`(?:^|[\\s.,!?:;\\/\\-–—()\\[\\]{}#"'])(?:ال)?${escapeRegex(kw)}(?=$|[\\s.,!?:;\\/\\-–—()\\[\\]{}#"'])`);
-    if (rx.test(norm)) return true;
-  }
-  return false;
+function compileBlockedRegex(normalizedKeywords) {
+  const valid = (normalizedKeywords || []).filter(Boolean).map(escapeRegex);
+  if (valid.length === 0) return null;
+  return new RegExp(
+    `(?:^|[\\s.,!?:;\\/\\-–—()\\[\\]{}#"'])(?:ال)?(?:${valid.join('|')})(?=$|[\\s.,!?:;\\/\\-–—()\\[\\]{}#"'])`
+  );
+}
+
+function matchesBlockedKeyword(text, compiledOrList) {
+  if (!compiledOrList) return false;
+  const rx = compiledOrList instanceof RegExp ? compiledOrList : compileBlockedRegex(compiledOrList);
+  if (!rx) return false;
+  return rx.test(normalizeArabic(text || ''));
 }
 
 function json(data, status = 200) {
@@ -702,14 +705,14 @@ export default {
       let updated = 0;
       let skippedBlocked = 0;
       const blockedList = await getBlockedKeywords(env);
-      const normBlocked = blockedList.map((k) => normalizeArabic(k)).filter(Boolean);
+      const blockedRx = compileBlockedRegex(blockedList.map((k) => normalizeArabic(k)).filter(Boolean));
       // Enforce mandatory price > 0, meaningful name/description, and blocked keywords on private imports
       const validItems = items.filter((p) => {
         const pr = p.price !== null && p.price !== undefined ? Number(p.price) : null;
         if (pr === null || isNaN(pr) || pr <= 0 || !hasMeaningfulNameOrDesc(p.title || '', p.description || '')) {
           return false;
         }
-        if (matchesBlockedKeyword(`${p.title || ''} ${p.description || ''}`, normBlocked)) {
+        if (matchesBlockedKeyword(`${p.title || ''} ${p.description || ''}`, blockedRx)) {
           skippedBlocked++;
           return false;
         }
@@ -876,14 +879,14 @@ export default {
 
       let archivedNow = 0;
       if (body.applyNow && cleaned.length > 0) {
-        const normBlocked = cleaned.map((k) => normalizeArabic(k)).filter(Boolean);
+        const blockedRx = compileBlockedRegex(cleaned.map((k) => normalizeArabic(k)).filter(Boolean));
         // Check ONLY title + description (NEVER hidden auto-category!) and never touch favorites
         const { results } = await env.DB.prepare(
           'SELECT id, title, description FROM products WHERE is_archived = 0 AND is_favorite = 0'
         ).all();
         const toArchive = [];
         for (const r of results || []) {
-          if (matchesBlockedKeyword(`${r.title || ''} ${r.description || ''}`, normBlocked)) {
+          if (matchesBlockedKeyword(`${r.title || ''} ${r.description || ''}`, blockedRx)) {
             toArchive.push(r.id);
           }
         }
@@ -1321,9 +1324,9 @@ export default {
 
       // Use INSERT OR IGNORE so existing products incur 0 writes and 0 COUNT(*) full-table scans!
       const blockedList = await getBlockedKeywords(env);
-      const normBlocked = blockedList.map((k) => normalizeArabic(k)).filter(Boolean);
-      const filteredUpsert = normBlocked.length
-        ? toUpsert.filter((p) => !matchesBlockedKeyword(`${p.title} ${p.description}`, normBlocked))
+      const blockedRx = compileBlockedRegex(blockedList.map((k) => normalizeArabic(k)).filter(Boolean));
+      const filteredUpsert = blockedRx
+        ? toUpsert.filter((p) => !matchesBlockedKeyword(`${p.title} ${p.description}`, blockedRx))
         : toUpsert;
 
       let added = 0;
