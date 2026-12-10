@@ -110,16 +110,32 @@ function stripEmojisAndDecor(str = '') {
 }
 
 function isGreetingOrFillerLine(line = '') {
-  if (/^\s*#/.test(String(line))) return true;
-  const norm = normalizeArabic(stripEmojisAndDecor(line)).replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  const raw = String(line);
+  if (/(?:^|\s)#[^\s]+/.test(raw) && raw.replace(/#[^\s]+/g, '').replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\s•·\-–—:*#!؟]/gu, '').length < 4) {
+    return true;
+  }
+  const norm = normalizeArabic(stripEmojisAndDecor(raw)).replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
   if (!norm) return true;
   if (/^(جديد|جديدنا|حصري|حصريا|وصل|وصل\s*حديثا|تريند|التريند|مفاجاه|عرض|عروض|عرض\s*خاص|عرض\s*الشاطر|عروض\s*الشاطر|عرض\s*اليوم|عروض\s*اليوم|عروض\s*رمضان|رمضان\s*كريم|كل\s*عام\s*وانتم\s*بخير|كل\s*سنه\s*وانتم\s*طيبين|جمعه\s*مباركه|صباح\s*الخير|مساء\s*الخير|السلام\s*عليكم|بسم\s*الله|اللهم\s*صل|اهلا\s*بكم|الشاطر\s*اسلوب\s*حياه|تخفيض|تخفيضات|خصم|خصومات|متاح\s*الان|متوفر\s*الان)$/.test(norm)) {
     return true;
   }
-  if (/الشاطر\s*جنبك|ولسه\s*علي\s*اسعارنا|الحق[ي]?\s*العرض|جهز[ي]?\s*مطبخك|لكل\s*عروس[ةه]|الشاطر\s*هيفرح/.test(norm)) {
+  if (
+    /الشاطر\s*جنبك|ولسه\s*علي\s*اسعارنا|الحق[ي]?\s*العرض|جهز[ي]?\s*مطبخك|لكل\s*عروس[ةه]|الشاطر\s*هيفرح|عرض\s*يوم\s*(السبت|الاحد|الاثنين|الثلاثاء|الاربعاء|الخميس|الجمعه)|عرض\s*دمار|دمار\s*شامل|لهواه\s*القطع|لعشاق\s*|لمحبي\s*|بساطه\s*بتفرق|لو\s*بتدور|اخيرا\s*وصل|رجع\s*تاني/.test(norm)
+  ) {
     return true;
   }
   return false;
+}
+
+function cleanInlinePriceAndCarton(str = '') {
+  return toWesternDigits(str)
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:جنيه|ج\.م|ج(?=\s|$|!))/gi, ' ')
+    .replace(/(?:الكرتون[ةه]|كرتون[ةه])\s*(?:فيها|عدد)?\s*[:\/\-–]?\s*\d+\s*(?:قطع[ةه]|ق(?=\s|$|!)|طقم|علب[ةه]|دست[ةه])?/gi, ' ')
+    .replace(/\b\d+\s*ق(?=\s|$|!)/gi, ' ')
+    .replace(/^[\s•·\-–—:*#!؟]+/, '')
+    .replace(/[\s•·\-–—:*#!؟]+$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function decodeHtmlEntities(str = '') {
@@ -226,6 +242,10 @@ function extractTitleAndDescription(rawText) {
   );
   let rawTitle = meaningfulLine || contentLines[0] || '';
   let title = stripEmojisAndDecor(rawTitle);
+  const strippedInline = cleanInlinePriceAndCarton(title);
+  if (strippedInline && hasMeaningfulNameOrDesc(strippedInline, '')) {
+    title = strippedInline;
+  }
   if (title.includes('..') && title.indexOf('..') >= 12) {
     title = title.split('..')[0].trim();
   }
@@ -776,11 +796,11 @@ export default {
           badIds.push(r.id);
           continue;
         }
-        // Repair titles that contain &nbsp;/emojis, greetings ("رمضان كريم"), or only price+carton
+        // Repair titles that contain &nbsp;/emojis, greetings/hooks, inline price+carton ("285ج كرتونه 24ق ..."), or only price+carton
         const needsRepair =
           !hasMeaningfulNameOrDesc(r.title || '', '') ||
           isGreetingOrFillerLine(r.title || '') ||
-          /&nbsp;|&#\d+;/i.test(r.title || '') ||
+          /(?:\d+\s*ج(?:\s|$|!)|كرتون[ةه]\s*\d+|!!|&nbsp;|&#\d+;)/i.test(r.title || '') ||
           /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(r.title || '');
         if (needsRepair) {
           const cleanDesc = decodeHtmlEntities(r.description || '');
