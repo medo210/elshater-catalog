@@ -319,7 +319,7 @@ function formatChannelRow(row, countMap) {
   if (row.avatar) {
     avatarUrl = row.avatar.startsWith('/api/')
       ? row.avatar
-      : `/api/img?url=${encodeURIComponent(row.avatar)}`;
+      : `/api/img?url=${encodeURIComponent(row.avatar)}&avatarCh=${encodeURIComponent(row.username)}`;
   }
   const isPrivate = row.username.startsWith('priv_');
   return {
@@ -444,8 +444,10 @@ function rowToProduct(row) {
   try {
     remoteImages = JSON.parse(row.remote_images || '[]');
   } catch {}
-  const displayImages = remoteImages.map((u) =>
-    u.startsWith('/api/') ? u : `/api/img?url=${encodeURIComponent(u)}`
+  const displayImages = remoteImages.map((u, idx) =>
+    u.startsWith('/api/')
+      ? u
+      : `/api/img?url=${encodeURIComponent(u)}&pid=${encodeURIComponent(row.id)}&ch=${encodeURIComponent(row.channel)}&mid=${row.message_id}&idx=${idx}`
   );
   return {
     id: row.id,
@@ -510,13 +512,19 @@ function json(data, status = 200) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const { pathname } = url;
 
-    // 1. Edge-cached image proxy for Telegram CDN
+    // 1. Self-healing Edge-cached image proxy for Telegram CDN (auto-refreshes expired telesco.pe URLs!)
     if (pathname === '/api/img') {
       const target = url.searchParams.get('url') || '';
+      const pid = url.searchParams.get('pid') || '';
+      const ch = url.searchParams.get('ch') || '';
+      const mid = url.searchParams.get('mid') || '';
+      const idx = Number(url.searchParams.get('idx')) || 0;
+      const avatarCh = url.searchParams.get('avatarCh') || '';
+
       try {
         const parsed = new URL(target);
         const okHost =
@@ -526,13 +534,70 @@ export default {
         if (!okHost) return new Response('Forbidden host', { status: 403 });
 
         const cache = caches.default;
-        const cacheKey = new Request(request.url, request);
+        // Stable cache key based on product/avatar identity so even refreshed URLs hit edge cache
+        const stableCacheUrl = pid
+          ? `${url.origin}/api/img-cache/prod/${encodeURIComponent(pid)}/${idx}`
+          : avatarCh
+            ? `${url.origin}/api/img-cache/avatar/${encodeURIComponent(avatarCh)}`
+            : request.url;
+        const cacheKey = new Request(stableCacheUrl, { method: 'GET' });
         let cached = await cache.match(cacheKey);
         if (cached) return cached;
 
-        const imgRes = await fetch(target, {
+        let imgRes = await fetch(target, {
           headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
         });
+
+        // Self-heal expired product image URL via Telegram single-post embed!
+        if (!imgRes.ok && ch && mid && !ch.startsWith('priv_')) {
+          const embedRes = await fetch(`https://t.me/${encodeURIComponent(ch)}/${encodeURIComponent(mid)}?embed=1&mode=tme`, {
+            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+          });
+          if (embedRes.ok) {
+            const html = await embedRes.text();
+            const freshPhotos = [];
+            const rx = /url\(['"]?(https:\/\/[^'")]+(?:telesco\.pe|cdn-telegram\.org)[^'")]+)['"]?\)/g;
+            let m;
+            while ((m = rx.exec(html)) !== null) {
+              if (!freshPhotos.includes(m[1])) freshPhotos.push(m[1]);
+            }
+            const freshUrl = freshPhotos[idx] || freshPhotos[0];
+            if (freshUrl) {
+              imgRes = await fetch(freshUrl, {
+                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+              });
+              if (imgRes.ok && pid && freshPhotos.length > 0) {
+                ctx.waitUntil(
+                  env.DB.prepare('UPDATE products SET remote_images = ? WHERE id = ?')
+                    .bind(JSON.stringify(freshPhotos), pid)
+                    .run()
+                    .catch(() => {})
+                );
+              }
+            }
+          }
+        }
+
+        // Self-heal expired channel avatar URL!
+        if (!imgRes.ok && avatarCh && !avatarCh.startsWith('priv_')) {
+          try {
+            const info = await fetchTelegramChannelMeta(avatarCh);
+            if (info.avatar) {
+              imgRes = await fetch(info.avatar, {
+                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+              });
+              if (imgRes.ok) {
+                ctx.waitUntil(
+                  env.DB.prepare('UPDATE channels SET avatar = ? WHERE username = ?')
+                    .bind(info.avatar, avatarCh)
+                    .run()
+                    .catch(() => {})
+                );
+              }
+            }
+          } catch {}
+        }
+
         if (!imgRes.ok) return new Response('Image not found', { status: 404 });
 
         const resp = new Response(imgRes.body, {
@@ -542,7 +607,7 @@ export default {
             'Cache-Control': 'public, max-age=2592000, immutable',
           },
         });
-        await cache.put(cacheKey, resp.clone());
+        ctx.waitUntil(cache.put(cacheKey, resp.clone()));
         return resp;
       } catch {
         return new Response('Invalid URL', { status: 400 });

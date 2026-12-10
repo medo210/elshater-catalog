@@ -209,6 +209,15 @@ function syncUrl(replace = false) {
   else history.pushState(null, '', url);
 }
 
+function getDefaultDateRange() {
+  const now = new Date();
+  const firstOfPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return {
+    fromDate: toInputDate(firstOfPrevMonth),
+    toDate: toInputDate(now),
+  };
+}
+
 function hydrateStateFromUrl() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   if (path === '/channels') {
@@ -222,11 +231,12 @@ function hydrateStateFromUrl() {
     else state.tab = 'home';
   }
   const sp = new URLSearchParams(window.location.search);
+  const defDates = getDefaultDateRange();
   state.filters.channel = sp.get('channel') || 'all';
   state.filters.category = sp.get('category') || 'الكل';
   state.filters.q = sp.get('q') || '';
-  state.filters.fromDate = sp.get('from') || '';
-  state.filters.toDate = sp.get('to') || '';
+  state.filters.fromDate = sp.has('from') ? (sp.get('from') || '') : defDates.fromDate;
+  state.filters.toDate = sp.has('to') ? (sp.get('to') || '') : defDates.toDate;
   state.filters.minPrice = sp.get('min') || '';
   state.filters.maxPrice = sp.get('max') || '';
   state.filters.offers = sp.get('offers') === '1';
@@ -1300,47 +1310,48 @@ async function toggleProductStatus(id, patch) {
 }
 
 function bindEvents() {
-  // Real nav links (left-click SPA, right-click / ctrl-click native new tab!)
+  // Real nav links: do a clean full refresh when NOT syncing (so everything resets fresh!),
+  // and keep SPA navigation ONLY while a sync is actively running so sync never stops!
   $('#navHomeLink').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     state.currentPage = 1;
     setView('catalog', true, 'home');
     fetchProducts(true);
   });
   $('#navFavLink').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     state.currentPage = 1;
     setView('catalog', true, 'favorites');
     fetchProducts(true);
   });
   $('#navArchLink').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     state.currentPage = 1;
     setView('catalog', true, 'archive');
     fetchProducts(true);
   });
   $('#navChannelsLink').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     setView('channels', true);
   });
   $('#navBlockedLink').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     setView('blocked', true);
   });
   $('#backToCatalogBtn').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     state.currentPage = 1;
     setView('catalog', true, 'home');
     fetchProducts(true);
   });
   $('#backFromBlockedBtn').addEventListener('click', (e) => {
-    if (!isPlainLeftClick(e)) return;
+    if (!isSyncActive || !isPlainLeftClick(e)) return;
     e.preventDefault();
     state.currentPage = 1;
     setView('catalog', true, 'home');
