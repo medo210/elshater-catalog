@@ -1137,6 +1137,7 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
 
           const res = await bridge.syncPrivateChannel({
             channelKey: ch.username,
+            mode,
             fromDate,
             toDate,
             existingInfo,
@@ -1698,9 +1699,10 @@ function bindEvents() {
   $('#fromDateInput').addEventListener('change', onDateInput);
   $('#toDateInput').addEventListener('change', onDateInput);
 
-  // Sync latest
+  // Sync latest (respects fromDate floor so it never wanders into older months!)
   $('#syncLatestBtn').addEventListener('click', () => {
-    runMultiChannelSync({ mode: 'latest' });
+    const fromDate = $('#fromDateInput').value || null;
+    runMultiChannelSync({ mode: 'latest', fromDate });
   });
 
   // Sync by selected date range

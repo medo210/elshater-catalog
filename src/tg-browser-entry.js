@@ -194,6 +194,7 @@ async function runPool(items, concurrency, fn) {
 
 async function syncPrivateChannel({
   channelKey,
+  mode = 'dateRange',
   fromDate = null,
   toDate = null,
   existingInfo = null,
@@ -313,6 +314,12 @@ async function syncPrivateChannel({
         if (fromMs !== null && msgMs < fromMs) return 'done';
       }
 
+      // In 'latest' mode, stop immediately once we reach our newest already-saved message!
+      if (mode === 'latest' && savedMaxId && msg.id <= savedMaxId) {
+        await flushCandidates();
+        return 'done';
+      }
+
       // Skip already-saved messages instantly!
       if (existingIds.has(msg.id)) {
         skippedExisting++;
@@ -323,6 +330,7 @@ async function syncPrivateChannel({
         // Smart Gap-Skip: if we hit 3+ already-saved messages inside [savedMinId..savedMaxId]
         if (consecutiveExisting >= 3 && savedMinId && savedMaxId && msg.id <= savedMaxId && msg.id > savedMinId) {
           await flushCandidates();
+          if (mode === 'latest') return 'done';
           if (fromMs !== null && savedMinDateMs !== null && fromMs < savedMinDateMs) {
             return 'jump_to_min'; // Jump straight past the already-saved month!
           }
@@ -363,16 +371,16 @@ async function syncPrivateChannel({
     return 'done';
   }
 
-  // Pass 1: start from toDate (Telegram server-side offsetDate jump!)
-  const firstOpts = { limit: 3500 };
-  if (toMs !== null) {
+  // Pass 1: in 'latest' mode cap at 120 messages; in 'dateRange' jump straight to toDate via offsetDate
+  const firstOpts = { limit: mode === 'latest' ? 120 : 3500 };
+  if (mode !== 'latest' && toMs !== null) {
     firstOpts.offsetDate = Math.floor(toMs / 1000) + 60;
   }
   const outcome = await scanFrom(firstOpts);
   await flushCandidates();
 
   // Pass 2: if Smart Gap-Skip triggered, jump straight to savedMinId and pull the older missing period!
-  if (outcome === 'jump_to_min' && savedMinId && !shouldCancel()) {
+  if (mode !== 'latest' && outcome === 'jump_to_min' && savedMinId && !shouldCancel()) {
     await scanFrom({ limit: 3500, offsetId: savedMinId });
     await flushCandidates();
   }
