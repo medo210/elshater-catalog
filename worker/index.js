@@ -527,6 +527,17 @@ function matchesBlockedKeyword(text, compiledOrList) {
   return rx.test(normalizeArabic(text || ''));
 }
 
+function extractFirstTwoWords(title = '') {
+  const cleaned = stripEmojisAndDecor(title)
+    .replace(/[^\u0600-\u06FFa-zA-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const words = cleaned.split(' ').filter((w) => /[\u0600-\u06FFa-zA-Z]/.test(w));
+  if (words.length < 2) return '';
+  const phrase = `${words[0]} ${words[1]}`.trim();
+  return phrase.length >= 5 ? phrase : '';
+}
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -847,7 +858,7 @@ export default {
       });
     }
 
-    // 1.45 Toggle Favorite / Archive status for a product (1 row write by primary key)
+    // 1.45 Toggle Favorite / Archive status for a product (archiving auto-adds first 2 words to blockedKeywords & archives similar!)
     if (pathname.startsWith('/api/products/') && pathname.endsWith('/status') && request.method === 'PATCH') {
       const id = decodeURIComponent(pathname.slice('/api/products/'.length, -'/status'.length));
       if (!id) return json({ error: 'Missing product id' }, 400);
@@ -866,11 +877,59 @@ export default {
       await env.DB.prepare(`UPDATE products SET ${sets.join(', ')} WHERE id = ?`)
         .bind(...vals, id)
         .run();
+
+      let autoBlockedKeyword = '';
+      let similarArchived = 0;
+
+      if (body.isArchived === true) {
+        let title = String(body.title || '').trim();
+        if (!title) {
+          const row = await env.DB.prepare('SELECT title FROM products WHERE id = ?').bind(id).first();
+          title = row?.title || '';
+        }
+        const phrase = extractFirstTwoWords(title);
+        if (phrase) {
+          const normPhrase = normalizeArabic(phrase);
+          const currentBlocked = await getBlockedKeywords(env);
+          const alreadyExists = currentBlocked.some((k) => normalizeArabic(k) === normPhrase);
+          if (!alreadyExists) {
+            const updatedBlocked = [...currentBlocked, phrase];
+            await env.DB.prepare(
+              `INSERT INTO meta (key, value) VALUES ('blockedKeywords', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`
+            ).bind(JSON.stringify(updatedBlocked)).run();
+          }
+          autoBlockedKeyword = phrase;
+
+          // Archive similar non-favorited products matching these 2 words right away!
+          const singleRx = compileBlockedRegex([normPhrase]);
+          if (singleRx) {
+            const { results } = await env.DB.prepare(
+              'SELECT id, title, description FROM products WHERE is_archived = 0 AND is_favorite = 0 AND search_text LIKE ?'
+            ).bind(`%${normPhrase}%`).all();
+            const toArchive = [];
+            for (const r of results || []) {
+              if (matchesBlockedKeyword(`${r.title || ''} ${r.description || ''}`, singleRx)) {
+                toArchive.push(r.id);
+              }
+            }
+            for (let i = 0; i < toArchive.length; i += 40) {
+              const chunk = toArchive.slice(i, i + 40);
+              await env.DB.batch(
+                chunk.map((pid) => env.DB.prepare('UPDATE products SET is_archived = 1 WHERE id = ?').bind(pid))
+              );
+            }
+            similarArchived = toArchive.length;
+          }
+        }
+      }
+
       return json({
         ok: true,
         id,
         isFavorite: body.isFavorite,
         isArchived: body.isArchived,
+        autoBlockedKeyword,
+        similarArchived,
       });
     }
 

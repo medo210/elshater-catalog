@@ -1300,12 +1300,33 @@ async function toggleProductStatus(id, patch) {
     const res = await fetch(`/api/products/${encodeURIComponent(id)}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, title: p.effectiveTitle || p.title || '' }),
     });
+    const data = await res.json();
     if (!res.ok) throw new Error('فشل الحفظ');
+
+    if (patch.isArchived === true && data.autoBlockedKeyword) {
+      if (!state.blockedKeywords.includes(data.autoBlockedKeyword)) {
+        state.blockedKeywords.push(data.autoBlockedKeyword);
+        const blockedBadge = $('#blockedCountBadge');
+        if (blockedBadge) blockedBadge.textContent = state.blockedKeywords.length;
+      }
+      if (data.similarArchived > 0) {
+        if (state.meta?.stats) {
+          state.meta.stats.totalArchived = (state.meta.stats.totalArchived || 0) + data.similarArchived;
+          renderMeta();
+        }
+        showToast(
+          `تم الأرشفة وإضافة "${data.autoBlockedKeyword}" للاستبعاد (+${data.similarArchived} منتج مشابه) 🚫`
+        );
+        fetchProducts(false);
+      } else {
+        showToast(`تم الأرشفة وإضافة "${data.autoBlockedKeyword}" لكلمات الاستبعاد 🚫`);
+      }
+    }
   } catch {
     showToast('❌ تعذر حفظ الحالة — حاول مرة أخرى');
-    fetchMeta();
+    fetchMeta(true);
     fetchProducts(false);
   }
 }
