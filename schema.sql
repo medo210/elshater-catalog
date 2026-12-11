@@ -53,3 +53,8 @@ CREATE TABLE IF NOT EXISTS media (
   content_type TEXT NOT NULL DEFAULT 'image/jpeg',
   data BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS image_vectors (
+  id TEXT PRIMARY KEY,
+  vec BLOB NOT NULL
+);

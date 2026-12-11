@@ -176,9 +176,13 @@
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17">
               <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3" stroke-linecap="round"/>
             </svg>
-            <input type="search" id="globalSearch" placeholder="ابحث باسم المنتج أو الكود (مثلاً: جرانيت، 131380)..." autocomplete="off" />
+            <input type="search" id="globalSearch" placeholder="ابحث باسم المنتج أو الكود (أو اعمل Ctrl+V لصورة)..." autocomplete="off" />
             <button class="search-clear hidden" id="clearSearchBtn" title="مسح البحث">✕</button>
           </div>
+
+          <button type="button" class="btn btn-gold btn-sm" id="openImgSearchBtn" title="البحث بالصورة (DINOv2)">
+            📷 بحث بالصورة
+          </button>
 
           <div class="filter-group price-group">
             <label>السعر (جنيه):</label>
@@ -214,6 +218,21 @@
           <span id="resultsCountText">جاري التحميل...</span>
           <span id="lastSyncText" class="muted"></span>
         </div>
+
+        <!-- Active Visual Search Banner -->
+        <div id="imgSearchActiveBanner" class="img-search-banner hidden">
+          <div class="img-search-banner-left">
+            <img id="imgSearchBannerThumb" src="" alt="" />
+            <div>
+              <strong>📷 نتائج البحث بالصورة (DINOv2)</strong>
+              <div class="small muted" id="imgSearchBannerSub"></div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-outline btn-sm" id="reopenImgSearchBtn">📷 صورة أخرى</button>
+            <button type="button" class="btn btn-primary btn-sm" id="clearImgSearchBtn">✕ إلغاء البحث بالصورة</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -234,6 +253,44 @@
     <div class="modal-dialog modal-lg">
       <button class="modal-close" id="closeProductModal">✕</button>
       <div class="product-detail-layout" id="productModalContent"></div>
+    </div>
+  </div>
+
+  <!-- Image Search Modal (DINOv2) -->
+  <div class="modal-backdrop hidden" id="imgSearchModal">
+    <div class="modal-dialog img-search-dialog">
+      <button class="modal-close" id="closeImgSearchModal">✕</button>
+      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (DINOv2)</h2>
+      <p class="muted small" style="margin-bottom:14px;">ارفع صورة أي منتج أو اسحبها هنا أو اضغط <strong>Ctrl+V</strong> عشان نطلعلك أقرب المنتجات الشبيهة في الموقع</p>
+
+      <div class="img-dropzone" id="imgDropzone">
+        <input type="file" id="imgSearchFileInput" accept="image/*" class="hidden" />
+        <div id="imgDropzonePrompt">
+          <div style="font-size:2rem;margin-bottom:6px;">🖼️</div>
+          <strong>اضغط لاختيار صورة أو اسحبها هنا</strong>
+          <div class="small muted" style="margin-top:4px;">أو اعمل <strong>Ctrl + V</strong> للصق صورة مباشرة</div>
+        </div>
+        <img id="imgSearchPreview" class="hidden" src="" alt="" />
+      </div>
+
+      <div id="imgSearchStatus" class="img-search-status hidden"></div>
+
+      <div class="img-indexer-box">
+        <div class="img-indexer-head">
+          <div>
+            <strong>🧠 فهرس البحث البصري (DINOv2)</strong>
+            <div class="small muted" id="vectorStatsText">جاري فحص عدد الصور المفهرسة...</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-primary btn-sm" id="startIndexingBtn">🚀 فهرسة الصور</button>
+            <button type="button" class="btn btn-outline btn-sm hidden" id="stopIndexingBtn" style="color:#DC2626;">⏹ إيقاف</button>
+          </div>
+        </div>
+        <div class="img-indexer-bar hidden" id="indexerProgressWrap">
+          <div class="img-indexer-fill" id="indexerProgressFill" style="width:0%"></div>
+        </div>
+        <div class="small muted" id="indexerStatusMsg" style="margin-top:6px;"></div>
+      </div>
     </div>
   </div>
 

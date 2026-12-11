@@ -37,6 +37,8 @@ const state = {
   totalProducts: 0,
   currentPage: 1,
   activePreset: 'all',
+  imageSearchActive: false,
+  imageSearchScores: new Map(),
   filters: {
     channel: 'all',
     q: '',
@@ -584,11 +586,14 @@ function renderProducts() {
                 ${archIconSvg}
               </button>
             </div>
-            ${
-              p.cartonQty
-                ? `<div class="card-badges"><span class="badge badge-carton">📦 الكرتونة: ${escapeHtml(p.cartonQty)}</span></div>`
-                : ''
-            }
+            <div class="card-badges">
+              ${
+                state.imageSearchActive && state.imageSearchScores.has(p.id)
+                  ? `<span class="badge badge-sim">🎯 تطابق ${state.imageSearchScores.get(p.id)}%</span>`
+                  : ''
+              }
+              ${p.cartonQty ? `<span class="badge badge-carton">📦 الكرتونة: ${escapeHtml(p.cartonQty)}</span>` : ''}
+            </div>
             ${dateStr ? `<span class="card-date-badge" title="تاريخ رسالة المنتج">📅 ${dateStr}</span>` : ''}
           </div>
           <div class="product-body">
@@ -1871,9 +1876,188 @@ function bindEvents() {
   });
 }
 
+// ==================== VISUAL IMAGE SEARCH (DINOv2) ====================
+let imgSearchModPromise = null;
+let stopIndexingFlag = false;
+let indexingActive = false;
+
+function loadImageSearchModule() {
+  if (!imgSearchModPromise) {
+    imgSearchModPromise = import('/image-search.js');
+  }
+  return imgSearchModPromise;
+}
+
+async function refreshVectorStats() {
+  try {
+    const res = await fetch('/api/vectors/stats');
+    const data = await res.json();
+    const el = $('#vectorStatsText');
+    if (el) {
+      el.textContent = `مفهرس: ${(data.indexed || 0).toLocaleString('en-US')} من أصل ${(data.total || 0).toLocaleString('en-US')} منتج نشط`;
+    }
+    return data;
+  } catch {
+    return { indexed: 0, total: 0 };
+  }
+}
+
+async function handleImageFileForSearch(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  const previewUrl = URL.createObjectURL(file);
+  $('#imgDropzonePrompt').classList.add('hidden');
+  $('#imgSearchPreview').src = previewUrl;
+  $('#imgSearchPreview').classList.remove('hidden');
+
+  const statusEl = $('#imgSearchStatus');
+  statusEl.classList.remove('hidden');
+  statusEl.textContent = '⏳ جاري تجهيز محرك البحث البصري DINOv2...';
+
+  try {
+    const mod = await loadImageSearchModule();
+    const { indexedCount, matches } = await mod.searchByImage(previewUrl, 30, (msg) => {
+      statusEl.textContent = msg;
+    });
+
+    if (indexedCount === 0 || matches.length === 0) {
+      statusEl.textContent = '⚠️ لم تتم فهرسة صور المنتجات بعد — اضغط على زرار "🚀 فهرسة الصور" بالأسفل أولاً!';
+      return;
+    }
+
+    const ids = matches.map((m) => m.id);
+    const prodRes = await fetch('/api/products/by-ids', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    }).then((r) => r.json());
+
+    state.imageSearchActive = true;
+    state.imageSearchScores = new Map(matches.map((m) => [m.id, m.score]));
+    state.products = prodRes.products || [];
+    state.totalProducts = state.products.length;
+    state.currentPage = 1;
+
+    $('#imgSearchBannerThumb').src = previewUrl;
+    $('#imgSearchBannerSub').textContent = `أقرب ${state.products.length} منتج من أصل ${indexedCount.toLocaleString('en-US')} منتج مفهرس`;
+    $('#imgSearchActiveBanner').classList.remove('hidden');
+    $('#imgSearchModal').classList.add('hidden');
+
+    if (state.view !== 'catalog') setView('catalog', false, 'home');
+    renderProducts();
+    renderPagination();
+    showToast(`تم العثور على أقرب ${state.products.length} منتج مشابه للصورة 🎯`);
+  } catch (err) {
+    statusEl.textContent = `❌ حدث خطأ: ${err.message}`;
+  }
+}
+
+function clearImageSearch() {
+  state.imageSearchActive = false;
+  state.imageSearchScores.clear();
+  $('#imgSearchActiveBanner').classList.add('hidden');
+  fetchProducts(true);
+}
+
+function bindImageSearchEvents() {
+  const openModal = () => {
+    $('#imgSearchModal').classList.remove('hidden');
+    $('#imgSearchStatus').classList.add('hidden');
+    refreshVectorStats();
+  };
+
+  $('#openImgSearchBtn').addEventListener('click', openModal);
+  $('#reopenImgSearchBtn').addEventListener('click', openModal);
+  $('#clearImgSearchBtn').addEventListener('click', clearImageSearch);
+  $('#closeImgSearchModal').addEventListener('click', () => $('#imgSearchModal').classList.add('hidden'));
+  $('#imgSearchModal').addEventListener('click', (e) => {
+    if (e.target.id === 'imgSearchModal') $('#imgSearchModal').classList.add('hidden');
+  });
+
+  const dropzone = $('#imgDropzone');
+  const fileInput = $('#imgSearchFileInput');
+  dropzone.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', (e) => {
+    if (e.target.files?.[0]) handleImageFileForSearch(e.target.files[0]);
+    fileInput.value = '';
+  });
+
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropzone.classList.add('dragover');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('dragover');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleImageFileForSearch(file);
+  });
+
+  // Global Ctrl+V paste image anywhere on the page!
+  document.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items || [];
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          $('#imgSearchModal').classList.remove('hidden');
+          refreshVectorStats();
+          handleImageFileForSearch(file);
+          return;
+        }
+      }
+    }
+  });
+
+  // Visual Indexer button
+  $('#startIndexingBtn').addEventListener('click', async () => {
+    if (indexingActive) return;
+    indexingActive = true;
+    stopIndexingFlag = false;
+    $('#startIndexingBtn').disabled = true;
+    $('#stopIndexingBtn').classList.remove('hidden');
+    $('#indexerProgressWrap').classList.remove('hidden');
+    const msgEl = $('#indexerStatusMsg');
+    const fillEl = $('#indexerProgressFill');
+    msgEl.textContent = '⏳ جاري تحميل نموذج DINOv2...';
+
+    try {
+      const mod = await loadImageSearchModule();
+      const res = await mod.indexMissingProducts({
+        shouldStop: () => stopIndexingFlag,
+        onProgress: (p) => {
+          if (p.message) msgEl.textContent = p.message;
+          if (p.total > 0 && p.indexed !== undefined) {
+            const pct = Math.min(100, Math.round((p.indexed / p.total) * 100));
+            fillEl.style.width = `${pct}%`;
+            $('#vectorStatsText').textContent = `مفهرس: ${p.indexed.toLocaleString('en-US')} من أصل ${p.total.toLocaleString('en-US')} منتج نشط (${pct}%)`;
+          }
+        },
+      });
+      msgEl.textContent = res.stopped
+        ? `⏹️ تم إيقاف الفهرسة وحفظ ${res.sessionSaved} صورة جديدة (الإجمالي المفهرس: ${res.indexed}).`
+        : `✅ اكتملت الفهرسة! تم فهرسة ${res.indexed.toLocaleString('en-US')} منتج وجاهز للبحث بالصورة.`;
+      showToast(`تم فهرسة ${res.sessionSaved} صورة جديدة بـ DINOv2 ✅`);
+    } catch (err) {
+      msgEl.textContent = `❌ خطأ في الفهرسة: ${err.message}`;
+    } finally {
+      indexingActive = false;
+      $('#startIndexingBtn').disabled = false;
+      $('#stopIndexingBtn').classList.add('hidden');
+    }
+  });
+
+  $('#stopIndexingBtn').addEventListener('click', () => {
+    stopIndexingFlag = true;
+    $('#indexerStatusMsg').textContent = '⏳ جاري الإيقاف وحفظ آخر دفعة...';
+  });
+}
+
 // ==================== INIT ====================
 async function init() {
   bindEvents();
+  bindImageSearchEvents();
   hydrateStateFromUrl();
   setView(state.view, false);
   updateTgAuthUI();

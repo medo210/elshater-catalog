@@ -1003,6 +1003,132 @@ export default {
       return json({ ok: true, restored: toRestore.length });
     }
 
+    // 1.47 Visual Search Vector APIs (DINOv2 384-dim Int8 vectors stored in D1)
+    if (pathname === '/api/vectors/stats' && request.method === 'GET') {
+      const [idxRow, totRow] = await Promise.all([
+        env.DB.prepare(
+          'SELECT COUNT(*) AS c FROM image_vectors v INNER JOIN products p ON p.id = v.id WHERE p.is_archived = 0'
+        ).first(),
+        env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE is_archived = 0').first(),
+      ]);
+      return json({ indexed: idxRow?.c || 0, total: totRow?.c || 0 });
+    }
+
+    if (pathname === '/api/vectors/missing' && request.method === 'GET') {
+      const limit = Math.min(40, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+      const { results } = await env.DB.prepare(
+        `SELECT p.id, p.channel, p.message_id, p.remote_images
+         FROM products p
+         LEFT JOIN image_vectors v ON v.id = p.id
+         WHERE p.is_archived = 0 AND v.id IS NULL
+         ORDER BY p.date_ms DESC
+         LIMIT ?`
+      ).bind(limit).all();
+
+      const items = (results || [])
+        .map((row) => {
+          let imgs = [];
+          try { imgs = JSON.parse(row.remote_images || '[]'); } catch {}
+          const first = imgs[0] || '';
+          if (!first) return null;
+          const imgUrl = first.startsWith('/api/')
+            ? first
+            : `/api/img?url=${encodeURIComponent(first)}&pid=${encodeURIComponent(row.id)}&ch=${encodeURIComponent(row.channel)}&mid=${row.message_id}&idx=0`;
+          return { id: row.id, imgUrl };
+        })
+        .filter(Boolean);
+      return json({ items });
+    }
+
+    if (pathname === '/api/vectors/upload' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const items = Array.isArray(body.items) ? body.items : [];
+      if (items.length === 0) return json({ ok: true, saved: 0 });
+
+      const stmts = [];
+      for (const it of items) {
+        if (!it || !it.id || !it.vecBase64) continue;
+        const binStr = atob(it.vecBase64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        if (bytes.length < 64) continue;
+        stmts.push(
+          env.DB.prepare(
+            'INSERT INTO image_vectors (id, vec) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET vec=excluded.vec'
+          ).bind(String(it.id), bytes)
+        );
+      }
+      for (let i = 0; i < stmts.length; i += 30) {
+        await env.DB.batch(stmts.slice(i, i + 30));
+      }
+      return json({ ok: true, saved: stmts.length });
+    }
+
+    if (pathname === '/api/vectors/pack' && request.method === 'GET') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      const cache = caches.default;
+      const cacheKey = new Request(`${url.origin}/api/vectors/pack`, { method: 'GET' });
+      if (!fresh) {
+        const cached = await cache.match(cacheKey);
+        if (cached) return cached;
+      }
+
+      const { results } = await env.DB.prepare(
+        `SELECT v.id, v.vec
+         FROM image_vectors v
+         INNER JOIN products p ON p.id = v.id
+         WHERE p.is_archived = 0`
+      ).all();
+
+      const rows = results || [];
+      const enc = new TextEncoder();
+      const encodedIds = rows.map((r) => enc.encode(String(r.id)));
+      const vecs = rows.map((r) => (r.vec instanceof Uint8Array ? r.vec : new Uint8Array(r.vec)));
+
+      // Binary format: [uint32 count][for each: uint16 idLen, idBytes, uint16 vecLen, vecBytes]
+      let totalBytes = 4;
+      for (let i = 0; i < rows.length; i++) {
+        totalBytes += 2 + encodedIds[i].length + 2 + vecs[i].length;
+      }
+      const out = new Uint8Array(totalBytes);
+      const view = new DataView(out.buffer);
+      view.setUint32(0, rows.length, true);
+      let off = 4;
+      for (let i = 0; i < rows.length; i++) {
+        view.setUint16(off, encodedIds[i].length, true);
+        off += 2;
+        out.set(encodedIds[i], off);
+        off += encodedIds[i].length;
+        view.setUint16(off, vecs[i].length, true);
+        off += 2;
+        out.set(vecs[i], off);
+        off += vecs[i].length;
+      }
+
+      const resp = new Response(out, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'Cache-Control': 'public, max-age=180',
+        },
+      });
+      ctx.waitUntil(cache.put(cacheKey, resp.clone()));
+      return resp;
+    }
+
+    if (pathname === '/api/products/by-ids' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const ids = Array.isArray(body.ids) ? body.ids.slice(0, 60).map(String) : [];
+      if (ids.length === 0) return json({ products: [] });
+      const placeholders = ids.map(() => '?').join(',');
+      const { results } = await env.DB.prepare(
+        `SELECT * FROM products WHERE id IN (${placeholders})`
+      ).bind(...ids).all();
+      const byId = new Map((results || []).map((r) => [r.id, rowToProduct(r)]));
+      const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
+      return json({ products: ordered });
+    }
+
     // 1.5 CHANNELS CRUD API
     if (pathname === '/api/channels' && request.method === 'GET') {
       await ensureDefaultChannel(env);
