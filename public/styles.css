@@ -232,11 +232,11 @@ input[type="search"]::-webkit-search-decoration {
 }
 
 .btn-gold {
-  background: var(--gold);
+  background: #8C6219;
   color: #FFF;
 }
 .btn-gold:hover:not(:disabled) {
-  background: var(--gold-dark);
+  background: #704D12;
 }
 
 .btn-outline {
@@ -1122,6 +1122,7 @@ input[type="search"]::-webkit-search-decoration {
   box-shadow: var(--shadow-sm);
 }
 
+.blocked-panel h2,
 .blocked-panel h3 {
   font-size: 0.98rem;
   font-weight: 800;
@@ -1137,6 +1138,7 @@ input[type="search"]::-webkit-search-decoration {
   margin-bottom: 12px;
 }
 
+.blocked-panel-head h2,
 .blocked-panel-head h3 {
   margin-bottom: 0;
 }
