@@ -1131,6 +1131,7 @@ export default {
 
     // 1.48 POST /api/ai/image-search — Instant Cloudflare Workers AI Vision + OCR Search (No indexing needed!)
     if (pathname === '/api/ai/image-search' && request.method === 'POST') {
+      try {
       if (!env.AI) {
         return json({ error: 'Workers AI binding غير مفعل' }, 500);
       }
@@ -1142,23 +1143,16 @@ export default {
       const dataUrl = rawDataUrl.startsWith('data:') ? rawDataUrl : `data:image/jpeg;base64,${base64Part}`;
 
       const visionPrompt = `Identify this Egyptian houseware/kitchen product and read any printed brand/model text (OCR).
-Return ONLY a single valid JSON object (NO markdown, NO backticks, NO explanations) with these exact keys:
-{"name_ar":"short Arabic product name","keywords":["word1","word2","word3","word4","word5"],"ocr_text":["brand or model text if visible"]}
-Rules:
-- name_ar must be 2 to 5 words in Egyptian Arabic (e.g. "عصارة برتقال كهرباء", "قفل أمان درج", "ماسك سيليكون", "جردل ممسحة").
-- keywords must be 4 to 7 single Arabic words used by Egyptian shoppers (e.g. ["عصارة","برتقال","موالح","سكويزر","سوناي"]).
-- ocr_text must contain ONLY brand names or model numbers printed on the product/box (empty array [] if none).`;
+Respond ONLY with a single raw minified JSON object starting with { and ending with } (NO markdown, NO asterisks, NO explanations):
+{"name_ar":"اسم المنتج بالعامية المصرية (2-5 كلمات)","keywords":["كلمة1","كلمة2","كلمة3","كلمة4","كلمة5"],"ocr_text":["BrandOrModel"]}
+Example: {"name_ar":"عصارة برتقال كهرباء سوناي","keywords":["عصارة","برتقال","موالح","سكويزر","سوناي"],"ocr_text":["SONAI"]}`;
 
-      let aiText = '';
+      let aiRaw = '';
       let usedModel = '@cf/meta/llama-3.2-11b-vision-instruct';
 
       const runLlamaVision = async () => {
         const res = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
           messages: [
-            {
-              role: 'system',
-              content: 'You are a strict JSON API. Output ONLY valid minified JSON starting with { and ending with }. Never output markdown, asterisks, or prose.',
-            },
             {
               role: 'user',
               content: [
@@ -1169,22 +1163,23 @@ Rules:
           ],
           max_tokens: 220,
         });
-        return typeof res === 'string' ? res : (res?.response || res?.choices?.[0]?.message?.content || '');
+        if (typeof res === 'string') return res;
+        return res?.response ?? res?.choices?.[0]?.message?.content ?? '';
       };
 
       try {
-        aiText = await runLlamaVision();
+        aiRaw = await runLlamaVision();
       } catch (err) {
         const msg = String(err?.message || err || '');
         if (/5016|agree|license/i.test(msg)) {
           try {
             await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', { prompt: 'agree' });
-            aiText = await runLlamaVision();
+            aiRaw = await runLlamaVision();
           } catch {
-            aiText = '';
+            aiRaw = '';
           }
         }
-        if (!aiText) {
+        if (!aiRaw) {
           try {
             usedModel = '@cf/llava-hf/llava-1.5-7b-hf';
             const bin = atob(base64Part);
@@ -1195,18 +1190,24 @@ Rules:
               prompt: 'Identify this household/kitchen product. List its product type, material, color, and any visible brand/model text.',
               max_tokens: 160,
             });
-            aiText = typeof res === 'string' ? res : (res?.description || res?.response || '');
+            aiRaw = typeof res === 'string' ? res : (res?.description ?? res?.response ?? '');
           } catch (err2) {
             return json({ error: `فشل تحليل الصورة بـ Workers AI: ${err2?.message || msg}` }, 502);
           }
         }
       }
 
-      // Parse JSON from AI response safely
+      // Parse JSON from AI response safely (handles both parsed object and string)
       let parsed = null;
-      const jsonMatch = String(aiText).match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        try { parsed = JSON.parse(jsonMatch[0]); } catch {}
+      let aiText = '';
+      if (aiRaw && typeof aiRaw === 'object') {
+        parsed = aiRaw;
+      } else {
+        aiText = String(aiRaw || '');
+        const jsonMatch = aiText.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          try { parsed = JSON.parse(jsonMatch[0]); } catch {}
+        }
       }
 
       const nameAr = String(parsed?.name_ar || '').replace(/[*#`"]/g, '').trim();
@@ -1294,6 +1295,9 @@ Rules:
         ocrText: ocrList,
         matches: scored.slice(0, 30),
       });
+      } catch (outerErr) {
+        return json({ error: `AI Search Error: ${outerErr?.message || String(outerErr)}` }, 500);
+      }
     }
 
     // 1.5 CHANNELS CRUD API
