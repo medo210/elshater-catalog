@@ -9,9 +9,12 @@ async function getExtractor(onStatus = () => {}) {
   if (extractorPromise) return extractorPromise;
   extractorPromise = (async () => {
     onStatus('⏳ جاري تحميل نموذج الذكاء الاصطناعي DINOv2 (مرة واحدة فقط ~22MB)...');
-    const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/+esm');
+    const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/dist/transformers.min.js');
     tf.env.allowLocalModels = false;
     tf.env.useBrowserCache = true;
+    if (tf.env.backends?.onnx?.wasm) {
+      tf.env.backends.onnx.wasm.numThreads = 1;
+    }
 
     const extractor = await tf.pipeline('image-feature-extraction', MODEL_ID, {
       dtype: 'q8',
@@ -103,15 +106,14 @@ function cosineInt8(a, b) {
 }
 
 export async function searchByImage(imgSrc, topK = 30, onStatus = () => {}) {
-  onStatus('🧠 جاري تحليل الصورة بـ DINOv2...');
-  const [queryVec, pack] = await Promise.all([
-    embedImage(imgSrc, onStatus),
-    loadVectorPack(false),
-  ]);
-
+  onStatus('📦 جاري فحص فهرس الصور...');
+  const pack = await loadVectorPack(false);
   if (!pack || pack.count === 0) {
     return { indexedCount: 0, matches: [] };
   }
+
+  onStatus('🧠 جاري تحليل الصورة بـ DINOv2...');
+  const queryVec = await embedImage(imgSrc, onStatus);
 
   onStatus(`🔍 جاري مقارنة الصورة مع ${pack.count.toLocaleString('en-US')} منتج...`);
   const scored = new Array(pack.count);
