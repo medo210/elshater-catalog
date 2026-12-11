@@ -1250,6 +1250,9 @@ async function runMultiChannelSync({ mode, fromDate = null, toDate = null, onlyC
     showToast(`تم السحب! جديد: ${progress.added} منتج ✓`);
     await fetchMeta(true);
     await fetchProducts(true);
+    if (progress.added > 0 && !indexingActive) {
+      autoIndexNewProductsInBackground(progress.added);
+    }
   } catch (err) {
     progress.running = false;
     progress.elapsedMs = Date.now() - startedAt;
@@ -1910,6 +1913,34 @@ function loadImageSearchModule() {
     imgSearchModPromise = import('/image-search.js');
   }
   return imgSearchModPromise;
+}
+
+async function autoIndexNewProductsInBackground(newCount = 10) {
+  if (indexingActive || newCount <= 0) return;
+  indexingActive = true;
+  stopIndexingFlag = false;
+  try {
+    showToast(`🧠 جاري فهرسة ${newCount} منتج جديد تلقائياً في الخلفية...`);
+    const mod = await loadImageSearchModule();
+    const res = await mod.indexMissingProducts({
+      maxItems: Math.min(200, Math.max(10, newCount)),
+      shouldStop: () => stopIndexingFlag,
+      onProgress: (p) => {
+        if (p.total > 0 && p.indexed !== undefined) {
+          const pct = Math.min(100, Math.round((p.indexed / p.total) * 100));
+          const el = $('#vectorStatsText');
+          if (el) el.textContent = `مفهرس: ${p.indexed.toLocaleString('en-US')} من أصل ${p.total.toLocaleString('en-US')} منتج نشط (${pct}%)`;
+        }
+      },
+    });
+    if (res.sessionSaved > 0) {
+      showToast(`✅ تمت الفهرسة التلقائية لـ ${res.sessionSaved} صورة جديدة بنجاح`);
+    }
+  } catch {
+    // Silent fallback — user can still run manual indexing anytime
+  } finally {
+    indexingActive = false;
+  }
 }
 
 async function refreshVectorStats() {

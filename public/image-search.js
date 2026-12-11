@@ -277,7 +277,7 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
   };
 }
 
-export async function indexMissingProducts({ onProgress = () => {}, shouldStop = () => false } = {}) {
+export async function indexMissingProducts({ onProgress = () => {}, shouldStop = () => false, maxItems = 0 } = {}) {
   const extractor = await getExtractor((msg) => onProgress({ message: msg }));
   const statsRes = await fetch('/api/vectors/stats').then((r) => r.json());
   let indexed = statsRes.indexed || 0;
@@ -288,7 +288,9 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
   onProgress({ indexed, total, sessionSaved, message: '🚀 بدء فهرسة الصور بـ DINOv2...' });
 
   while (!shouldStop()) {
-    const { items = [] } = await fetch('/api/vectors/missing?limit=10').then((r) => r.json());
+    if (maxItems > 0 && sessionSaved >= maxItems) break;
+    const batchLim = maxItems > 0 ? Math.min(10, Math.max(1, maxItems - sessionSaved)) : 10;
+    const { items = [] } = await fetch(`/api/vectors/missing?limit=${batchLim}`).then((r) => r.json());
     if (items.length === 0) break;
 
     const toUpload = [];
