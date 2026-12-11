@@ -106,28 +106,174 @@ function cosineInt8(a, b) {
   return denom ? dot / denom : 0;
 }
 
-export async function searchByImage(imgSrc, topK = 30, onStatus = () => {}) {
-  onStatus('📦 جاري فحص فهرس الصور...');
+async function imageToCompressedBase64(imgSrc, maxDim = 512) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      let w = img.naturalWidth || img.width;
+      let h = img.naturalHeight || img.height;
+      if (w > maxDim || h > maxDim) {
+        const scale = maxDim / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, w);
+      canvas.height = Math.max(1, h);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+    img.src = imgSrc;
+  });
+}
+
+async function runWorkersAISearch(imgSrc, onStatus = () => {}) {
+  onStatus('🤖 جاري تحليل الصورة وقراءة النصوص (Workers AI + OCR)...');
+  const imageBase64 = await imageToCompressedBase64(imgSrc, 512);
+  const res = await fetch('/api/ai/image-search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageBase64 }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.error) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+async function runDinoSearch(imgSrc, topK = 30, onStatus = () => {}) {
   const pack = await loadVectorPack(false);
   if (!pack || pack.count === 0) {
     return { indexedCount: 0, matches: [] };
   }
-
-  onStatus('🧠 جاري تحليل الصورة بـ DINOv2...');
   const queryVec = await embedImage(imgSrc, onStatus);
-
-  onStatus(`🔍 جاري مقارنة الصورة مع ${pack.count.toLocaleString('en-US')} منتج...`);
   const scored = new Array(pack.count);
   for (let i = 0; i < pack.count; i++) {
     scored[i] = {
       id: pack.ids[i],
       score: Math.max(0, Math.min(100, Math.round(cosineInt8(queryVec, pack.vecs[i]) * 100))),
+      source: 'dino',
     };
   }
   scored.sort((a, b) => b.score - a.score);
   return {
     indexedCount: pack.count,
     matches: scored.slice(0, topK),
+  };
+}
+
+export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null) {
+  // Support both searchByImage(src, { mode, topK, onStatus }) and legacy searchByImage(src, topK, onStatus)
+  const opts = typeof options === 'object' && options !== null
+    ? options
+    : { topK: Number(options) || 30, mode: 'hybrid', onStatus: legacyOnStatus || (() => {}) };
+  const mode = opts.mode || 'hybrid';
+  const topK = opts.topK || 30;
+  const onStatus = opts.onStatus || (() => {});
+
+  if (mode === 'ai') {
+    const ai = await runWorkersAISearch(imgSrc, onStatus);
+    return {
+      mode: 'ai',
+      indexedCount: -1,
+      nameAr: ai.nameAr || '',
+      keywords: ai.keywords || [],
+      ocrText: ai.ocrText || [],
+      matches: (ai.matches || []).slice(0, topK).map((m) => ({
+        id: m.id,
+        score: m.score,
+        source: 'ai',
+        ocrHit: !!m.ocrHit,
+      })),
+    };
+  }
+
+  if (mode === 'dinov2') {
+    onStatus('📦 جاري فحص فهرس الصور...');
+    const dino = await runDinoSearch(imgSrc, topK, onStatus);
+    return {
+      mode: 'dinov2',
+      indexedCount: dino.indexedCount,
+      nameAr: '',
+      keywords: [],
+      ocrText: [],
+      matches: dino.matches,
+    };
+  }
+
+  // Hybrid Mode: run Cloudflare Workers AI (Vision + OCR) AND DINOv2 (Visual Vectors) in parallel!
+  onStatus('⚡ جاري البحث الذكي المدمج (Workers AI + OCR + DINOv2)...');
+  const [aiResult, dinoResult] = await Promise.allSettled([
+    runWorkersAISearch(imgSrc, () => {}),
+    runDinoSearch(imgSrc, Math.max(topK, 40), (msg) => onStatus(msg)),
+  ]);
+
+  const ai = aiResult.status === 'fulfilled' ? aiResult.value : null;
+  const dino = dinoResult.status === 'fulfilled' ? dinoResult.value : { indexedCount: 0, matches: [] };
+
+  if (!ai && dino.matches.length === 0) {
+    const errMsg = aiResult.status === 'rejected' ? aiResult.reason?.message : 'تعذر البحث';
+    throw new Error(errMsg || 'تعذر البحث بالصورة');
+  }
+
+  // Fuse & rerank (ProductLens / Multi-signal style)
+  const fusedMap = new Map();
+  for (const m of dino.matches || []) {
+    if (m.score < 28) continue;
+    fusedMap.set(m.id, {
+      id: m.id,
+      dinoScore: m.score,
+      aiScore: 0,
+      ocrHit: false,
+    });
+  }
+  for (const m of ai?.matches || []) {
+    const cur = fusedMap.get(m.id);
+    if (cur) {
+      cur.aiScore = m.score;
+      cur.ocrHit = !!m.ocrHit;
+    } else {
+      fusedMap.set(m.id, {
+        id: m.id,
+        dinoScore: 0,
+        aiScore: m.score,
+        ocrHit: !!m.ocrHit,
+      });
+    }
+  }
+
+  const fused = [];
+  for (const item of fusedMap.values()) {
+    let score = 0;
+    let source = 'dino';
+    if (item.dinoScore > 0 && item.aiScore > 0) {
+      // Matched by BOTH visual similarity AND AI vision/OCR -> top priority boost!
+      score = Math.min(99, Math.round(item.dinoScore * 0.6 + item.aiScore * 0.4 + (item.ocrHit ? 18 : 12)));
+      source = 'both';
+    } else if (item.dinoScore > 0) {
+      score = item.dinoScore;
+      source = 'dino';
+    } else {
+      score = Math.min(92, item.aiScore);
+      source = 'ai';
+    }
+    fused.push({ id: item.id, score, source, ocrHit: item.ocrHit });
+  }
+  fused.sort((a, b) => b.score - a.score);
+
+  return {
+    mode: 'hybrid',
+    indexedCount: dino.indexedCount || 0,
+    nameAr: ai?.nameAr || '',
+    keywords: ai?.keywords || [],
+    ocrText: ai?.ocrText || [],
+    matches: fused.slice(0, topK),
   };
 }
 

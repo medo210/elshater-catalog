@@ -224,11 +224,12 @@
           <div class="img-search-banner-left">
             <img id="imgSearchBannerThumb" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="معاينة صورة البحث" />
             <div>
-              <strong>📷 نتائج البحث بالصورة (DINOv2)</strong>
+              <strong id="imgSearchBannerTitle">📷 نتائج البحث بالصورة</strong>
               <div class="small muted" id="imgSearchBannerSub"></div>
+              <div id="imgSearchBannerTags" class="img-ai-tags hidden"></div>
             </div>
           </div>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-outline btn-sm" id="reopenImgSearchBtn">📷 صورة أخرى</button>
             <button type="button" class="btn btn-primary btn-sm" id="clearImgSearchBtn">✕ إلغاء البحث بالصورة</button>
           </div>
@@ -256,12 +257,18 @@
     </div>
   </div>
 
-  <!-- Image Search Modal (DINOv2) -->
+  <!-- Image Search Modal (Hybrid: Workers AI + OCR + DINOv2) -->
   <div class="modal-backdrop hidden" id="imgSearchModal">
     <div class="modal-dialog img-search-dialog">
       <button class="modal-close" id="closeImgSearchModal">✕</button>
-      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (DINOv2)</h2>
-      <p class="muted small" style="margin-bottom:14px;">ارفع صورة أي منتج أو اسحبها هنا أو اضغط <strong>Ctrl+V</strong> عشان نطلعلك أقرب المنتجات الشبيهة في الموقع</p>
+      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (متعدد المحركات)</h2>
+      <p class="muted small" style="margin-bottom:10px;">ارفع صورة أي منتج أو اسحبها هنا أو اضغط <strong>Ctrl+V</strong> — بيدمج الذكاء البصري <strong>DINOv2</strong> مع <strong>Workers AI + قراءة النصوص OCR</strong></p>
+
+      <div class="img-mode-tabs" id="imgModeTabs">
+        <button type="button" class="img-mode-btn active" data-img-mode="hybrid">⚡ ذكي مدمج (الكل)</button>
+        <button type="button" class="img-mode-btn" data-img-mode="ai">🤖 فوري + OCR (بدون فهرسة)</button>
+        <button type="button" class="img-mode-btn" data-img-mode="dinov2">🧠 بصري دقيق (DINOv2)</button>
+      </div>
 
       <div class="img-dropzone" id="imgDropzone">
         <input type="file" id="imgSearchFileInput" accept="image/*" class="hidden" />
@@ -274,6 +281,7 @@
       </div>
 
       <div id="imgSearchStatus" class="img-search-status hidden"></div>
+      <div id="imgSearchAiTags" class="img-ai-tags hidden"></div>
 
       <div class="img-indexer-box">
         <div class="img-indexer-head">

@@ -38,7 +38,10 @@ const state = {
   currentPage: 1,
   activePreset: 'all',
   imageSearchActive: false,
+  imageSearchMode: 'hybrid', // 'hybrid' | 'ai' | 'dinov2'
+  imageSearchLastSrc: '',
   imageSearchScores: new Map(),
+  imageSearchSources: new Map(),
   filters: {
     channel: 'all',
     q: '',
@@ -574,6 +577,10 @@ function renderProducts() {
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>'
         : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>';
 
+      const simIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>';
+      const simSrcTag = state.imageSearchSources.get(p.id);
+      const simIcon = simSrcTag === 'both' ? '⚡' : simSrcTag === 'ai' ? '🤖' : '🧠';
+
       return `
         <article class="product-card" data-card-id="${escapeHtml(p.id)}">
           <div class="product-media" data-zoom-img="${escapeHtml(img)}" data-zoom-title="${escapeHtml(p.effectiveTitle)}">
@@ -585,11 +592,12 @@ function renderProducts() {
               <button type="button" class="card-icon-btn ${p.isArchived ? 'restore-btn' : 'arch-btn'}" data-toggle-arch="${escapeHtml(p.id)}" title="${p.isArchived ? 'استرجاع من الأرشيف' : 'نقل للأرشيف'}">
                 ${archIconSvg}
               </button>
+              ${img ? `<button type="button" class="card-icon-btn sim-btn" data-find-similar="${escapeHtml(img)}" title="ابحث عن منتجات مشابهة">${simIconSvg}</button>` : ''}
             </div>
             <div class="card-badges">
               ${
                 state.imageSearchActive && state.imageSearchScores.has(p.id)
-                  ? `<span class="badge badge-sim">🎯 تطابق ${state.imageSearchScores.get(p.id)}%</span>`
+                  ? `<span class="badge badge-sim">${simIcon} تطابق ${state.imageSearchScores.get(p.id)}%</span>`
                   : ''
               }
               ${p.cartonQty ? `<span class="badge badge-carton">📦 الكرتونة: ${escapeHtml(p.cartonQty)}</span>` : ''}
@@ -740,6 +748,7 @@ function openProductModal(id) {
         <button type="button" class="btn btn-outline btn-sm" id="modalArchBtn">
           ${p.isArchived ? '↩️ استرجاع من الأرشيف' : '🗄️ نقل للأرشيف'}
         </button>
+        ${imgs[0] ? `<button type="button" class="btn btn-outline btn-sm" id="modalFindSimilarBtn">🔍 منتجات مشابهة</button>` : ''}
         ${
           p.code
             ? `<button class="btn btn-primary btn-sm" data-copy-code="${escapeHtml(p.code)}">📋 نسخ الكود (${escapeHtml(p.code)})</button>`
@@ -759,6 +768,13 @@ function openProductModal(id) {
   $('#modalArchBtn').addEventListener('click', async () => {
     await toggleProductStatus(p.id, { isArchived: !p.isArchived });
     $('#productModal').classList.add('hidden');
+  });
+
+  $('#modalFindSimilarBtn')?.addEventListener('click', () => {
+    $('#productModal').classList.add('hidden');
+    $('#imgSearchModal').classList.remove('hidden');
+    refreshVectorStats();
+    runImageSearchWithSrc(imgs[0]);
   });
 
   $('#productModalContent').querySelectorAll('[data-switch-img]').forEach((thumb) => {
@@ -1831,6 +1847,14 @@ function bindEvents() {
       copyCode(copyBtn.dataset.copyCode, copyBtn);
       return;
     }
+    const simBtn = e.target.closest('[data-find-similar]');
+    if (simBtn) {
+      e.stopPropagation();
+      $('#imgSearchModal').classList.remove('hidden');
+      refreshVectorStats();
+      runImageSearchWithSrc(simBtn.dataset.findSimilar);
+      return;
+    }
     const zoomEl = e.target.closest('[data-zoom-img]');
     if (zoomEl) {
       openLightbox(zoomEl.dataset.zoomImg, zoomEl.dataset.zoomTitle || '');
@@ -1902,29 +1926,64 @@ async function refreshVectorStats() {
   }
 }
 
-async function handleImageFileForSearch(file) {
-  if (!file || !file.type.startsWith('image/')) return;
-  const previewUrl = URL.createObjectURL(file);
+function renderAiTagsInto(containerEl, { nameAr = '', keywords = [], ocrText = [] }) {
+  if (!containerEl) return;
+  const parts = [];
+  if (nameAr) parts.push(`<span class="ai-tag-chip name">🏷️ ${escapeHtml(nameAr)}</span>`);
+  for (const ocr of ocrText || []) {
+    parts.push(`<button type="button" class="ai-tag-chip ocr" data-search-kw="${escapeHtml(ocr)}" title="بحث نصي بهذه الكلمة">🔤 OCR: ${escapeHtml(ocr)}</button>`);
+  }
+  for (const kw of (keywords || []).slice(0, 7)) {
+    parts.push(`<button type="button" class="ai-tag-chip" data-search-kw="${escapeHtml(kw)}" title="بحث نصي بهذه الكلمة">🔎 ${escapeHtml(kw)}</button>`);
+  }
+  if (parts.length === 0) {
+    containerEl.innerHTML = '';
+    containerEl.classList.add('hidden');
+    return;
+  }
+  containerEl.innerHTML = parts.join('');
+  containerEl.classList.remove('hidden');
+}
+
+async function runImageSearchWithSrc(imgSrc) {
+  if (!imgSrc) return;
+  state.imageSearchLastSrc = imgSrc;
   $('#imgDropzonePrompt').classList.add('hidden');
-  $('#imgSearchPreview').src = previewUrl;
+  $('#imgSearchPreview').src = imgSrc;
   $('#imgSearchPreview').classList.remove('hidden');
 
   const statusEl = $('#imgSearchStatus');
+  const tagsEl = $('#imgSearchAiTags');
   statusEl.classList.remove('hidden');
-  statusEl.textContent = '⏳ جاري تجهيز محرك البحث البصري DINOv2...';
+  if (tagsEl) tagsEl.classList.add('hidden');
+
+  const modeLabels = {
+    hybrid: '⚡ ذكي مدمج (Workers AI + OCR + DINOv2)',
+    ai: '🤖 ذكاء فوري + OCR (Workers AI)',
+    dinov2: '🧠 بصري دقيق (DINOv2)',
+  };
+  statusEl.textContent = `⏳ جاري البحث بوضع: ${modeLabels[state.imageSearchMode] || modeLabels.hybrid}...`;
 
   try {
     const mod = await loadImageSearchModule();
-    const { indexedCount, matches } = await mod.searchByImage(previewUrl, 30, (msg) => {
-      statusEl.textContent = msg;
+    const res = await mod.searchByImage(imgSrc, {
+      mode: state.imageSearchMode,
+      topK: 30,
+      onStatus: (msg) => { statusEl.textContent = msg; },
     });
 
-    if (indexedCount === 0 || matches.length === 0) {
-      statusEl.textContent = '⚠️ لم تتم فهرسة صور المنتجات بعد — اضغط على زرار "🚀 فهرسة الصور" بالأسفل أولاً!';
+    renderAiTagsInto(tagsEl, res);
+
+    if (res.matches.length === 0) {
+      if (state.imageSearchMode === 'dinov2' && res.indexedCount === 0) {
+        statusEl.textContent = '⚠️ لم تتم فهرسة صور المنتجات بعد — اضغط "🚀 فهرسة الصور" أو اختر وضع "🤖 فوري + OCR" للبحث فوراً بدون فهرسة!';
+      } else {
+        statusEl.textContent = '🔎 لم نجد منتجات مطابقة — جرب التبديل بين أوضاع البحث بالأعلى أو اضغط على أي كلمة من الكلمات المستخرجة.';
+      }
       return;
     }
 
-    const ids = matches.map((m) => m.id);
+    const ids = res.matches.map((m) => m.id);
     const prodRes = await fetch('/api/products/by-ids', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1932,28 +1991,41 @@ async function handleImageFileForSearch(file) {
     }).then((r) => r.json());
 
     state.imageSearchActive = true;
-    state.imageSearchScores = new Map(matches.map((m) => [m.id, m.score]));
+    state.imageSearchScores = new Map(res.matches.map((m) => [m.id, m.score]));
+    state.imageSearchSources = new Map(res.matches.map((m) => [m.id, m.source]));
     state.products = prodRes.products || [];
     state.totalProducts = state.products.length;
     state.currentPage = 1;
 
-    $('#imgSearchBannerThumb').src = previewUrl;
-    $('#imgSearchBannerSub').textContent = `أقرب ${state.products.length} منتج من أصل ${indexedCount.toLocaleString('en-US')} منتج مفهرس`;
+    $('#imgSearchBannerThumb').src = imgSrc;
+    $('#imgSearchBannerTitle').textContent = `📷 نتائج البحث بالصورة — ${modeLabels[state.imageSearchMode] || ''}`;
+    $('#imgSearchBannerSub').textContent =
+      state.imageSearchMode === 'ai'
+        ? `أقرب ${state.products.length} منتج من كامل الكتالوج عبر Workers AI + OCR`
+        : `أقرب ${state.products.length} منتج (فهرس DINOv2: ${(res.indexedCount || 0).toLocaleString('en-US')} منتج)`;
+    renderAiTagsInto($('#imgSearchBannerTags'), res);
     $('#imgSearchActiveBanner').classList.remove('hidden');
     $('#imgSearchModal').classList.add('hidden');
 
     if (state.view !== 'catalog') setView('catalog', false, 'home');
     renderProducts();
     renderPagination();
-    showToast(`تم العثور على أقرب ${state.products.length} منتج مشابه للصورة 🎯`);
+    showToast(`تم العثور على أقرب ${state.products.length} منتج مشابه 🎯`);
   } catch (err) {
     statusEl.textContent = `❌ حدث خطأ: ${err.message}`;
   }
 }
 
+async function handleImageFileForSearch(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  const previewUrl = URL.createObjectURL(file);
+  await runImageSearchWithSrc(previewUrl);
+}
+
 function clearImageSearch() {
   state.imageSearchActive = false;
   state.imageSearchScores.clear();
+  state.imageSearchSources.clear();
   $('#imgSearchActiveBanner').classList.add('hidden');
   fetchProducts(true);
 }
@@ -1964,6 +2036,38 @@ function bindImageSearchEvents() {
     $('#imgSearchStatus').classList.add('hidden');
     refreshVectorStats();
   };
+
+  // Mode selector tabs
+  $('#imgModeTabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-img-mode]');
+    if (!btn) return;
+    state.imageSearchMode = btn.dataset.imgMode;
+    $$('#imgModeTabs .img-mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state.imageSearchLastSrc && !$('#imgSearchPreview').classList.contains('hidden')) {
+      runImageSearchWithSrc(state.imageSearchLastSrc);
+    }
+  });
+
+  // Clicking any AI-detected keyword/OCR chip runs a text search for it
+  const onTagClick = (e) => {
+    const chip = e.target.closest('[data-search-kw]');
+    if (!chip) return;
+    const kw = chip.dataset.searchKw;
+    if (!kw) return;
+    state.imageSearchActive = false;
+    state.imageSearchScores.clear();
+    state.imageSearchSources.clear();
+    $('#imgSearchActiveBanner').classList.add('hidden');
+    $('#imgSearchModal').classList.add('hidden');
+    state.filters.q = kw;
+    $('#searchInput').value = kw;
+    state.currentPage = 1;
+    if (state.view !== 'catalog') setView('catalog', false, 'home');
+    syncUrl(false);
+    fetchProducts(true);
+  };
+  $('#imgSearchAiTags')?.addEventListener('click', onTagClick);
+  $('#imgSearchBannerTags')?.addEventListener('click', onTagClick);
 
   $('#openImgSearchBtn').addEventListener('click', openModal);
   $('#reopenImgSearchBtn').addEventListener('click', openModal);

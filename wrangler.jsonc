@@ -14,5 +14,8 @@
       "database_name": "elshater-db",
       "database_id": "c547403d-2a28-41df-93ac-757dd6acde81"
     }
-  ]
+  ],
+  "ai": {
+    "binding": "AI"
+  }
 }

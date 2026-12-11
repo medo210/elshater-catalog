@@ -1743,6 +1743,84 @@ input[type="search"]::-webkit-search-decoration {
   box-shadow: var(--shadow-lg);
 }
 
+/* Multi-Engine Image Search Mode Tabs & AI Tags */
+.img-mode-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.img-mode-btn {
+  flex: 1 1 auto;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.img-mode-btn:hover {
+  border-color: var(--gold);
+  color: var(--ink);
+}
+
+.img-mode-btn.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #FFF;
+}
+
+.img-ai-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.ai-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.ai-tag-chip:hover {
+  border-color: var(--gold);
+  color: var(--ink);
+}
+
+.ai-tag-chip.ocr {
+  background: #EFF6FF;
+  border-color: #BFDBFE;
+  color: #1D4ED8;
+}
+
+.ai-tag-chip.name {
+  background: var(--gold-soft);
+  border-color: #E8D5AA;
+  color: var(--gold-dark);
+  cursor: default;
+}
+
+.card-icon-btn.sim-btn:hover {
+  color: #0284C7;
+  border-color: #7DD3FC;
+  background: #F0F9FF;
+}
+
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1520px) {
   .products-grid { grid-template-columns: repeat(8, 1fr); }

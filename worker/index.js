@@ -1129,6 +1129,165 @@ export default {
       return json({ products: ordered });
     }
 
+    // 1.48 POST /api/ai/image-search — Instant Cloudflare Workers AI Vision + OCR Search (No indexing needed!)
+    if (pathname === '/api/ai/image-search' && request.method === 'POST') {
+      if (!env.AI) {
+        return json({ error: 'Workers AI binding غير مفعل' }, 500);
+      }
+      const body = await request.json().catch(() => ({}));
+      const rawDataUrl = String(body.imageBase64 || '').trim();
+      if (!rawDataUrl) return json({ error: 'يرجى إرسال صورة' }, 400);
+
+      const base64Part = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : rawDataUrl;
+      const dataUrl = rawDataUrl.startsWith('data:') ? rawDataUrl : `data:image/jpeg;base64,${base64Part}`;
+
+      const visionPrompt = `أنت خبير أدوات منزلية ومستلزمات مطبخ وبيت في السوق المصري.
+انظر للصورة وحدد المنتج بدقة بالعامية المصرية، واقرأ أي نص أو اسم براند أو رقم موديل مكتوب على المنتج أو العلبة (OCR).
+أرجع JSON فقط بدون أي كلام إضافي بهذا الشكل:
+{
+  "name_ar": "اسم المنتج بالعامية المصرية (مثال: قفل أمان درج دولاب، ماسك سيليكون، زجاجة زيت، جردل ممسحة، قطاعة خضار)",
+  "keywords": ["كلمة1", "كلمة2", "كلمة3", "كلمة4", "كلمة5", "كلمة6"],
+  "ocr_text": ["أي كلمة إنجليزي أو رقم موديل مكتوب على المنتج مثل Sokany أو JMK1110"],
+  "material_color": "الخامة أو اللون"
+}
+اجعل keywords كلمات مفردة قصيرة شائعة في قنوات الأدوات المنزلية المصرية (مثل: قفل، درج، أمان، أطفال، ماسك، سيليكون، زجاجة، زيت، جردل، ممسحة، طقم، حلة، مقلاة، منظم، حامل، ستاند).`;
+
+      let aiText = '';
+      let usedModel = '@cf/meta/llama-3.2-11b-vision-instruct';
+
+      const runLlamaVision = async () => {
+        const res = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: dataUrl } },
+                { type: 'text', text: visionPrompt },
+              ],
+            },
+          ],
+          max_tokens: 260,
+        });
+        return typeof res === 'string' ? res : (res?.response || res?.choices?.[0]?.message?.content || '');
+      };
+
+      try {
+        aiText = await runLlamaVision();
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (/5016|agree|license/i.test(msg)) {
+          try {
+            await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', { prompt: 'agree' });
+            aiText = await runLlamaVision();
+          } catch {
+            aiText = '';
+          }
+        }
+        if (!aiText) {
+          try {
+            usedModel = '@cf/llava-hf/llava-1.5-7b-hf';
+            const bin = atob(base64Part);
+            const imgArr = new Array(bin.length);
+            for (let i = 0; i < bin.length; i++) imgArr[i] = bin.charCodeAt(i);
+            const res = await env.AI.run(usedModel, {
+              image: imgArr,
+              prompt: 'Identify this household/kitchen product. List its product type, material, color, and any visible brand/model text.',
+              max_tokens: 160,
+            });
+            aiText = typeof res === 'string' ? res : (res?.description || res?.response || '');
+          } catch (err2) {
+            return json({ error: `فشل تحليل الصورة بـ Workers AI: ${err2?.message || msg}` }, 502);
+          }
+        }
+      }
+
+      // Parse JSON from AI response safely
+      let parsed = null;
+      const jsonMatch = String(aiText).match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try { parsed = JSON.parse(jsonMatch[0]); } catch {}
+      }
+
+      const nameAr = String(parsed?.name_ar || '').trim();
+      const rawKeywords = Array.isArray(parsed?.keywords) ? parsed.keywords : [];
+      const rawOcr = Array.isArray(parsed?.ocr_text) ? parsed.ocr_text : [];
+
+      const stopWords = new Set(['من', 'في', 'علي', 'على', 'مع', 'او', 'أو', 'و', 'ال', 'منتج', 'ادوات', 'منزلية', 'منزليه', 'للبيع', 'جديد', 'اصلي', 'ممتاز']);
+      const keywordSet = new Set();
+      const addWords = (str) => {
+        for (const w of String(str || '').split(/[\s,،.\-–\/()]+/)) {
+          const clean = w.trim();
+          const norm = normalizeArabic(clean);
+          if (norm.length >= 2 && !stopWords.has(norm)) keywordSet.add(clean);
+        }
+      };
+      for (const k of rawKeywords) addWords(k);
+      addWords(nameAr);
+      if (keywordSet.size === 0 && aiText) addWords(aiText.slice(0, 120));
+
+      const ocrList = rawOcr
+        .map((s) => String(s || '').trim())
+        .filter((s) => s.length >= 2 && !/^لا\s*يوجد|none|null|n\/a$/i.test(s))
+        .slice(0, 6);
+
+      const keywords = [...keywordSet].slice(0, 10);
+      const searchTerms = [
+        ...ocrList.map((t) => ({ raw: t, norm: normalizeArabic(t), isOcr: true })),
+        ...keywords.slice(0, 8).map((t) => ({ raw: t, norm: normalizeArabic(t), isOcr: false })),
+      ].filter((t) => t.norm.length >= 2);
+
+      if (searchTerms.length === 0) {
+        return json({ ok: true, model: usedModel, nameAr, keywords, ocrText: ocrList, matches: [] });
+      }
+
+      const likeConds = searchTerms.map(() => 'search_text LIKE ?');
+      const likeBinds = searchTerms.map((t) => `%${t.norm}%`);
+      const { results } = await env.DB.prepare(
+        `SELECT id, title, search_text
+         FROM products
+         WHERE is_archived = 0 AND (${likeConds.join(' OR ')})
+         ORDER BY date_ms DESC
+         LIMIT 250`
+      ).bind(...likeBinds).all();
+
+      const scored = [];
+      for (const r of results || []) {
+        const normTitle = normalizeArabic(r.title || '');
+        const normSearch = r.search_text || '';
+        let pts = 0;
+        let hitCount = 0;
+        let ocrHit = false;
+        for (const term of searchTerms) {
+          if (term.isOcr && normSearch.includes(term.norm)) {
+            pts += 48;
+            hitCount++;
+            ocrHit = true;
+          } else if (normTitle.includes(term.norm)) {
+            pts += 26;
+            hitCount++;
+          } else if (normSearch.includes(term.norm)) {
+            pts += 12;
+            hitCount++;
+          }
+        }
+        if (hitCount > 0) {
+          if (hitCount >= 2) pts += hitCount * 6;
+          const score = Math.min(98, Math.max(25, Math.round(pts)));
+          scored.push({ id: r.id, score, ocrHit });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
+
+      return json({
+        ok: true,
+        model: usedModel,
+        nameAr,
+        keywords,
+        ocrText: ocrList,
+        matches: scored.slice(0, 30),
+      });
+    }
+
     // 1.5 CHANNELS CRUD API
     if (pathname === '/api/channels' && request.method === 'GET') {
       await ensureDefaultChannel(env);
