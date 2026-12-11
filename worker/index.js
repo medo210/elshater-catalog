@@ -1141,16 +1141,13 @@ export default {
       const base64Part = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : rawDataUrl;
       const dataUrl = rawDataUrl.startsWith('data:') ? rawDataUrl : `data:image/jpeg;base64,${base64Part}`;
 
-      const visionPrompt = `أنت خبير أدوات منزلية ومستلزمات مطبخ وبيت في السوق المصري.
-انظر للصورة وحدد المنتج بدقة بالعامية المصرية، واقرأ أي نص أو اسم براند أو رقم موديل مكتوب على المنتج أو العلبة (OCR).
-أرجع JSON فقط بدون أي كلام إضافي بهذا الشكل:
-{
-  "name_ar": "اسم المنتج بالعامية المصرية (مثال: قفل أمان درج دولاب، ماسك سيليكون، زجاجة زيت، جردل ممسحة، قطاعة خضار)",
-  "keywords": ["كلمة1", "كلمة2", "كلمة3", "كلمة4", "كلمة5", "كلمة6"],
-  "ocr_text": ["أي كلمة إنجليزي أو رقم موديل مكتوب على المنتج مثل Sokany أو JMK1110"],
-  "material_color": "الخامة أو اللون"
-}
-اجعل keywords كلمات مفردة قصيرة شائعة في قنوات الأدوات المنزلية المصرية (مثل: قفل، درج، أمان، أطفال، ماسك، سيليكون، زجاجة، زيت، جردل، ممسحة، طقم، حلة، مقلاة، منظم، حامل، ستاند).`;
+      const visionPrompt = `Identify this Egyptian houseware/kitchen product and read any printed brand/model text (OCR).
+Return ONLY a single valid JSON object (NO markdown, NO backticks, NO explanations) with these exact keys:
+{"name_ar":"short Arabic product name","keywords":["word1","word2","word3","word4","word5"],"ocr_text":["brand or model text if visible"]}
+Rules:
+- name_ar must be 2 to 5 words in Egyptian Arabic (e.g. "عصارة برتقال كهرباء", "قفل أمان درج", "ماسك سيليكون", "جردل ممسحة").
+- keywords must be 4 to 7 single Arabic words used by Egyptian shoppers (e.g. ["عصارة","برتقال","موالح","سكويزر","سوناي"]).
+- ocr_text must contain ONLY brand names or model numbers printed on the product/box (empty array [] if none).`;
 
       let aiText = '';
       let usedModel = '@cf/meta/llama-3.2-11b-vision-instruct';
@@ -1159,6 +1156,10 @@ export default {
         const res = await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct', {
           messages: [
             {
+              role: 'system',
+              content: 'You are a strict JSON API. Output ONLY valid minified JSON starting with { and ending with }. Never output markdown, asterisks, or prose.',
+            },
+            {
               role: 'user',
               content: [
                 { type: 'image_url', image_url: { url: dataUrl } },
@@ -1166,7 +1167,7 @@ export default {
               ],
             },
           ],
-          max_tokens: 260,
+          max_tokens: 220,
         });
         return typeof res === 'string' ? res : (res?.response || res?.choices?.[0]?.message?.content || '');
       };
@@ -1208,22 +1209,29 @@ export default {
         try { parsed = JSON.parse(jsonMatch[0]); } catch {}
       }
 
-      const nameAr = String(parsed?.name_ar || '').trim();
+      const nameAr = String(parsed?.name_ar || '').replace(/[*#`"]/g, '').trim();
       const rawKeywords = Array.isArray(parsed?.keywords) ? parsed.keywords : [];
       const rawOcr = Array.isArray(parsed?.ocr_text) ? parsed.ocr_text : [];
 
-      const stopWords = new Set(['من', 'في', 'علي', 'على', 'مع', 'او', 'أو', 'و', 'ال', 'منتج', 'ادوات', 'منزلية', 'منزليه', 'للبيع', 'جديد', 'اصلي', 'ممتاز']);
+      const stopWords = new Set([
+        'من', 'في', 'علي', 'على', 'مع', 'او', 'أو', 'و', 'ال', 'منتج', 'المنتج', 'اسم',
+        'ادوات', 'منزلية', 'منزليه', 'للبيع', 'جديد', 'اصلي', 'ممتاز', 'بالعامية', 'بالعاميه',
+        'المصرية', 'المصريه', 'كلمات', 'مفتاحية', 'keywords', 'name_ar', 'ocr_text', 'json',
+      ]);
       const keywordSet = new Set();
       const addWords = (str) => {
-        for (const w of String(str || '').split(/[\s,،.\-–\/()]+/)) {
+        const cleanedStr = String(str || '').replace(/[*#`"\[\]{}:]/g, ' ');
+        for (const w of cleanedStr.split(/[\s,،.\-–\/()]+/)) {
           const clean = w.trim();
           const norm = normalizeArabic(clean);
-          if (norm.length >= 2 && !stopWords.has(norm)) keywordSet.add(clean);
+          if (norm.length >= 2 && !stopWords.has(norm) && !/^[a-z_]+$/i.test(clean)) {
+            keywordSet.add(clean);
+          }
         }
       };
       for (const k of rawKeywords) addWords(k);
       addWords(nameAr);
-      if (keywordSet.size === 0 && aiText) addWords(aiText.slice(0, 120));
+      if (keywordSet.size === 0 && aiText) addWords(aiText.slice(0, 140));
 
       const ocrList = rawOcr
         .map((s) => String(s || '').trim())
