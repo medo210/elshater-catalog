@@ -1602,6 +1602,35 @@ export default {
       });
     }
 
+    // 5b. GET /api/hf/* — Same-origin Edge-cached proxy for DINOv2 ONNX model files (fixes HuggingFace CORS)
+    if (pathname.startsWith('/api/hf/') && (request.method === 'GET' || request.method === 'HEAD')) {
+      const hfPath = pathname.slice('/api/hf/'.length);
+      if (
+        !hfPath.startsWith('Xenova/dinov2-small/') &&
+        !hfPath.startsWith('onnx-community/dinov2-small/')
+      ) {
+        return json({ error: 'Model path not allowed' }, 403);
+      }
+      const targetUrl = `https://huggingface.co/${hfPath}`;
+      const upstream = await fetch(targetUrl, {
+        method: request.method,
+        redirect: 'follow',
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        cf: { cacheTtl: 604800, cacheEverything: true },
+      });
+      const respHeaders = new Headers();
+      const ct = upstream.headers.get('Content-Type');
+      const cl = upstream.headers.get('Content-Length');
+      if (ct) respHeaders.set('Content-Type', ct);
+      if (cl) respHeaders.set('Content-Length', cl);
+      respHeaders.set('Cache-Control', 'public, max-age=604800, immutable');
+      respHeaders.set('Access-Control-Allow-Origin', '*');
+      return new Response(request.method === 'HEAD' ? null : upstream.body, {
+        status: upstream.status,
+        headers: respHeaders,
+      });
+    }
+
     // 6. Static Assets (public/) with SPA route fallback for /channels
     if (pathname === '/channels' || pathname === '/channels/') {
       const indexUrl = new URL('/index.html', request.url);

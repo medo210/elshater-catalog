@@ -12,6 +12,7 @@ async function getExtractor(onStatus = () => {}) {
     const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/dist/transformers.min.js');
     tf.env.allowLocalModels = false;
     tf.env.useBrowserCache = true;
+    tf.env.remoteHost = `${location.origin}/api/hf/`;
     if (tf.env.backends?.onnx?.wasm) {
       tf.env.backends.onnx.wasm.numThreads = 1;
     }
