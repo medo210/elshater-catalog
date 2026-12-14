@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
-Fast Local Visual Indexer & Searcher for Elshater Catalog (DINOv2 & DINOv3)
+Fast Local Visual Indexer & Searcher for Elshater Catalog (Google SigLIP 2 ONNX, DINOv2, DINOv3)
+
+Default mode uses native C++ ONNX Runtime (multi-threaded CPU, zero PyTorch needed!)
+with the exact same Google SigLIP 2 model (`onnx-community/siglip2-base-patch16-224-ONNX`)
+used in the browser — 100% vector-compatible and super fast!
 
 Usage:
-  1) Install once:
-     pip install -r scripts/requirements-vision.txt
+  1) Install once (lightweight ~20MB):
+     pip install onnxruntime pillow numpy requests tqdm
 
-  2) Fast-index all 4,000+ products with DINOv2 (100% compatible with browser search!):
+  2) Fast-index all products with Google SigLIP 2:
      python scripts/index_images_local.py
 
-  3) Or run with Meta DINOv3 (requires HuggingFace access token for gated DINOv3 repo):
-     python scripts/index_images_local.py --model dinov3 --hf-token hf_YOUR_TOKEN --save-local dinov3_index.npz
-
-  4) Search locally using saved DINOv3 index:
-     python scripts/index_images_local.py --model dinov3 --hf-token hf_YOUR_TOKEN --search path/to/query.jpg --index-file dinov3_index.npz
+  3) Or run PyTorch DINOv3 locally (requires `pip install -r scripts/requirements-vision.txt`):
+     python scripts/index_images_local.py --model dinov3 --hf-token hf_YOUR_TOKEN
 """
 
 import argparse
@@ -25,33 +26,110 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import requests
-import torch
 from PIL import Image
 from tqdm import tqdm
-from transformers import AutoImageProcessor, AutoModel
 
 DEFAULT_SITE = "https://elshater-catalog.ammareweda1.workers.dev"
-
-MODEL_MAP = {
-    "siglip2": "google/siglip2-base-patch16-224",
-    "dinov2": "facebook/dinov2-small",
-    "dinov3": "facebook/dinov3-vits16-pretrain-lvd1689m",
-}
+SIGLIP2_ONNX_URL = (
+    "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_q4.onnx"
+)
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
 
 
-def load_model(model_key: str, hf_token: str | None = None):
-    model_id = MODEL_MAP.get(model_key, model_key)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"[AI] Loading {model_id} on {device.upper()}...")
-    kwargs = {"token": hf_token} if hf_token else {}
-    processor = AutoImageProcessor.from_pretrained(model_id, **kwargs)
-    if model_key == "siglip2":
-        from transformers import SiglipVisionModel
-        model = SiglipVisionModel.from_pretrained(model_id, **kwargs).to(device)
-    else:
-        model = AutoModel.from_pretrained(model_id, **kwargs).to(device)
-    model.eval()
-    return processor, model, device
+def download_siglip2_onnx() -> str:
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    path = os.path.join(CACHE_DIR, "siglip2_vision_q4.onnx")
+    if os.path.exists(path) and os.path.getsize(path) > 50_000_000:
+        return path
+    print("[AI] Downloading Google SigLIP 2 ONNX (63 MB, cached once)...")
+    with requests.get(SIGLIP2_ONNX_URL, stream=True, timeout=120) as r:
+        r.raise_for_status()
+        total = int(r.headers.get("Content-Length", 0))
+        with open(path + ".tmp", "wb") as f, tqdm(
+            total=total, unit="B", unit_scale=True, desc="SigLIP2 ONNX"
+        ) as bar:
+            for chunk in r.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    f.write(chunk)
+                    bar.update(len(chunk))
+    os.replace(path + ".tmp", path)
+    return path
+
+
+class Siglip2OnnxEngine:
+    def __init__(self):
+        import onnxruntime as ort
+
+        model_path = download_siglip2_onnx()
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, os.cpu_count() or 4)
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if "CUDAExecutionProvider" in ort.get_available_providers()
+            else ["CPUExecutionProvider"]
+        )
+        print(f"[AI] Loading SigLIP 2 ONNX on {providers[0]} ({opts.intra_op_num_threads} threads)...")
+        self.sess = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+        self.input_name = self.sess.get_inputs()[0].name
+        out_names = [o.name for o in self.sess.get_outputs()]
+        self.output_name = "pooler_output" if "pooler_output" in out_names else out_names[-1]
+
+    def embed_batch(self, images: list[Image.Image]) -> np.ndarray:
+        batch = []
+        for img in images:
+            im = img.resize((224, 224), Image.BILINEAR)
+            arr = np.asarray(im, dtype=np.float32) / 255.0
+            arr = (arr - 0.5) / 0.5
+            arr = np.transpose(arr, (2, 0, 1))  # HWC -> CHW
+            batch.append(arr)
+        pixel_values = np.stack(batch, axis=0).astype(np.float32)
+        out = self.sess.run([self.output_name], {self.input_name: pixel_values})[0]
+        if out.ndim == 3:
+            out = out[:, 0, :]
+        norms = np.linalg.norm(out, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return out / norms
+
+
+class TorchVisionEngine:
+    MODEL_MAP = {
+        "siglip2": "google/siglip2-base-patch16-224",
+        "dinov2": "facebook/dinov2-small",
+        "dinov3": "facebook/dinov3-vits16-pretrain-lvd1689m",
+    }
+
+    def __init__(self, model_key: str, hf_token: str | None = None):
+        import torch
+        from transformers import AutoImageProcessor, AutoModel
+
+        self.torch = torch
+        model_id = self.MODEL_MAP.get(model_key, model_key)
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        print(f"[AI] Loading {model_id} on {self.device.upper()}...")
+        kwargs = {"token": hf_token} if hf_token else {}
+        self.processor = AutoImageProcessor.from_pretrained(model_id, **kwargs)
+        if model_key == "siglip2":
+            from transformers import SiglipVisionModel
+            self.model = SiglipVisionModel.from_pretrained(model_id, **kwargs).to(self.device)
+        else:
+            self.model = AutoModel.from_pretrained(model_id, **kwargs).to(self.device)
+        self.model.eval()
+
+    def embed_batch(self, images: list[Image.Image]) -> np.ndarray:
+        with self.torch.no_grad():
+            inputs = self.processor(images=images, return_tensors="pt").to(self.device)
+            outputs = self.model(**inputs)
+            if hasattr(outputs, "pooler_output") and outputs.pooler_output is not None:
+                feats = outputs.pooler_output
+            elif hasattr(outputs, "last_hidden_state"):
+                feats = outputs.last_hidden_state.mean(dim=1)
+            else:
+                feats = outputs[0].mean(dim=1)
+            feats = feats.float().cpu().numpy()
+            norms = np.linalg.norm(feats, axis=1, keepdims=True)
+            norms = np.where(norms == 0, 1.0, norms)
+            return feats / norms
 
 
 def download_image(session: requests.Session, site: str, item: dict):
@@ -68,45 +146,37 @@ def download_image(session: requests.Session, site: str, item: dict):
         return item["id"], None
 
 
-@torch.no_grad()
-def embed_batch(processor, model, device: str, images: list[Image.Image]) -> np.ndarray:
-    inputs = processor(images=images, return_tensors="pt").to(device)
-    outputs = model(**inputs)
-    if hasattr(outputs, "pooler_output") and outputs.pooler_output is not None:
-        feats = outputs.pooler_output
-    elif hasattr(outputs, "last_hidden_state"):
-        feats = outputs.last_hidden_state.mean(dim=1)
-    else:
-        feats = outputs[0].mean(dim=1)
-    feats = feats.float().cpu().numpy()
-    norms = np.linalg.norm(feats, axis=1, keepdims=True)
-    norms = np.where(norms == 0, 1.0, norms)
-    return feats / norms
-
-
 def quantize_int8(vecs: np.ndarray) -> np.ndarray:
     return np.clip(np.round(vecs * 127.0), -127, 127).astype(np.int8)
 
 
+def create_engine(args):
+    if args.model == "siglip2" and not args.use_torch:
+        return Siglip2OnnxEngine()
+    return TorchVisionEngine(args.model, args.hf_token)
+
+
 def run_index(args):
-    processor, model, device = load_model(args.model, args.hf_token)
+    engine = create_engine(args)
     session = requests.Session()
-    session.headers.update({"User-Agent": "Elshater-Local-Indexer/1.0"})
+    session.headers.update({"User-Agent": "Elshater-Local-Indexer/2.0"})
 
     engine_param = "siglip2" if args.model == "siglip2" else "dinov2"
     stats = session.get(f"{args.site}/api/vectors/stats?engine={engine_param}", timeout=20).json()
     indexed = stats.get("indexed", 0)
     total = stats.get("total", 0)
-    print(f"[DB] Currently indexed ({engine_param}): {indexed} / {total} active products")
+    remaining = max(0, total - indexed)
+    print(f"[DB] Currently indexed ({engine_param}): {indexed} / {total} active products (remaining: {remaining})")
+    if remaining == 0:
+        print("[Done] All active products are already indexed!")
+        return
 
     local_ids = []
     local_vecs = []
     upload_to_cloud = (args.model in ("siglip2", "dinov2")) or args.force_upload
-    if args.model == "dinov3" and not args.force_upload:
-        print("[Note] DINOv3 vectors differ from browser DINOv2; saving locally to", args.save_local)
-        print("       (Pass --force-upload only if you want to overwrite cloud vectors.)")
+    failed_ids = set()
 
-    pbar = tqdm(total=max(0, total - indexed), desc=f"Indexing ({args.model})")
+    pbar = tqdm(total=remaining, desc=f"Indexing ({args.model})", unit="img")
     empty_rounds = 0
 
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -115,7 +185,7 @@ def run_index(args):
                 f"{args.site}/api/vectors/missing?engine={engine_param}&limit={args.batch_size}",
                 timeout=30,
             ).json()
-            items = resp.get("items", [])
+            items = [it for it in resp.get("items", []) if it["id"] not in failed_ids]
             if not items:
                 break
 
@@ -127,6 +197,8 @@ def run_index(args):
                 if img is not None:
                     valid_ids.append(pid)
                     valid_imgs.append(img)
+                else:
+                    failed_ids.add(pid)
 
             if not valid_imgs:
                 empty_rounds += 1
@@ -136,7 +208,7 @@ def run_index(args):
                 continue
             empty_rounds = 0
 
-            vecs = embed_batch(processor, model, device, valid_imgs)
+            vecs = engine.embed_batch(valid_imgs)
             q_vecs = quantize_int8(vecs)
 
             if upload_to_cloud:
@@ -169,16 +241,17 @@ def run_index(args):
         np.savez_compressed(args.save_local, ids=np.array(local_ids), vecs=all_vecs)
         print(f"[Saved] Local {args.model} index saved to {args.save_local} ({len(local_ids)} items)")
 
-    print("[Done] Indexing finished successfully!")
+    final_stats = session.get(f"{args.site}/api/vectors/stats?engine={engine_param}", timeout=20).json()
+    print(f"[Done] Indexed: {final_stats.get('indexed', '?')} / {final_stats.get('total', '?')} ({engine_param})!")
 
 
 def run_local_search(args):
     if not os.path.exists(args.index_file):
         print(f"[Error] Index file not found: {args.index_file}")
         sys.exit(1)
-    processor, model, device = load_model(args.model, args.hf_token)
+    engine = create_engine(args)
     img = Image.open(args.search).convert("RGB")
-    q_vec = embed_batch(processor, model, device, [img])[0]
+    q_vec = engine.embed_batch([img])[0]
 
     data = np.load(args.index_file, allow_pickle=True)
     ids = data["ids"]
@@ -205,12 +278,13 @@ def run_local_search(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Elshater Local DINOv2 / DINOv3 Fast Indexer")
+    parser = argparse.ArgumentParser(description="Elshater Local SigLIP 2 / DINOv2 / DINOv3 Fast Indexer")
     parser.add_argument("--site", default=DEFAULT_SITE, help="Live Cloudflare Workers URL")
-    parser.add_argument("--model", choices=["siglip2", "dinov2", "dinov3"], default="siglip2", help="Vision model (default: siglip2)")
+    parser.add_argument("--model", choices=["siglip2", "dinov2", "dinov3"], default="siglip2", help="Vision model")
+    parser.add_argument("--use-torch", action="store_true", help="Force PyTorch backend instead of fast ONNX")
     parser.add_argument("--hf-token", default=os.environ.get("HF_TOKEN"), help="HuggingFace token (needed for DINOv3)")
-    parser.add_argument("--batch-size", type=int, default=32, help="Products per batch (max 40)")
-    parser.add_argument("--workers", type=int, default=8, help="Parallel image download threads")
+    parser.add_argument("--batch-size", type=int, default=24, help="Products per batch (max 40)")
+    parser.add_argument("--workers", type=int, default=12, help="Parallel image download threads")
     parser.add_argument("--limit", type=int, default=0, help="Max products to index (0 = all)")
     parser.add_argument("--save-local", default="dinov3_index.npz", help="Local .npz file path for DINOv3")
     parser.add_argument("--force-upload", action="store_true", help="Force uploading DINOv3 vectors to cloud")
