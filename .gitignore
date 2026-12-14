@@ -1,5 +1,7 @@
 node_modules/
 .wrangler/
+.wrangler-auth/
+.env
 public/images/products/
 data/
 seed_*.sql
