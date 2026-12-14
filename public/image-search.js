@@ -1,22 +1,40 @@
-// In-browser Google SigLIP 2 (ONNX q4, 768-dim) + Cloudflare Workers AI Vision/OCR Hybrid Search Engine
-// Lazy-loaded only when the user opens Image Search or runs the Visual Indexer
+// Triple-Engine In-Browser Visual Product Search:
+// 1. Google SigLIP 2 (768-dim ONNX q4 — Product Semantics & Category)
+// 2. Meta DINOv3 (384-dim ONNX q4 — Exact Geometric & Visual Detail)
+// 3. Cloudflare Workers AI Vision + OCR (Brand/Model Reading & Off-Category Filtering)
 
+const TF_CDN = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js';
 const SIGLIP_MODEL_ID = 'onnx-community/siglip2-base-patch16-224-ONNX';
-let siglipPromise = null;
-let cachedPack = null;
+const DINOV3_MODEL_ID = 'onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX';
 
-async function getSiglipEngine(onStatus = () => {}) {
-  if (siglipPromise) return siglipPromise;
-  siglipPromise = (async () => {
-    onStatus('⏳ جاري تحميل نموذج Google SigLIP 2 (مرة واحدة فقط ~63MB)...');
-    const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.4.0/dist/transformers.min.js');
+let tfLibPromise = null;
+let siglipPromise = null;
+let dinov3Promise = null;
+const cachedPacks = { siglip2: null, dinov3: null };
+
+async function getTfLib() {
+  if (tfLibPromise) return tfLibPromise;
+  tfLibPromise = (async () => {
+    const tf = await import(TF_CDN);
     tf.env.allowLocalModels = false;
     tf.env.useBrowserCache = true;
     tf.env.remoteHost = `${location.origin}/api/hf/`;
     if (tf.env.backends?.onnx?.wasm) {
       tf.env.backends.onnx.wasm.numThreads = 1;
     }
+    return tf;
+  })().catch((err) => {
+    tfLibPromise = null;
+    throw err;
+  });
+  return tfLibPromise;
+}
 
+async function getSiglipEngine(onStatus = () => {}) {
+  if (siglipPromise) return siglipPromise;
+  siglipPromise = (async () => {
+    onStatus('⏳ جاري تحميل Google SigLIP 2 (مرة واحدة ~63MB)...');
+    const tf = await getTfLib();
     const processor = await tf.AutoImageProcessor.from_pretrained(SIGLIP_MODEL_ID);
     const model = await tf.SiglipVisionModel.from_pretrained(SIGLIP_MODEL_ID, {
       dtype: 'q4',
@@ -32,6 +50,28 @@ async function getSiglipEngine(onStatus = () => {}) {
     throw err;
   });
   return siglipPromise;
+}
+
+async function getDinov3Engine(onStatus = () => {}) {
+  if (dinov3Promise) return dinov3Promise;
+  dinov3Promise = (async () => {
+    onStatus('⏳ جاري تحميل Meta DINOv3 (مرة واحدة ~15MB)...');
+    const tf = await getTfLib();
+    const processor = await tf.AutoImageProcessor.from_pretrained(DINOV3_MODEL_ID);
+    const model = await tf.AutoModel.from_pretrained(DINOV3_MODEL_ID, {
+      dtype: 'q4',
+      progress_callback: (p) => {
+        if (p && p.status === 'progress' && typeof p.progress === 'number') {
+          onStatus(`⏳ جاري تحميل Meta DINOv3 (${Math.round(p.progress)}%)...`);
+        }
+      },
+    });
+    return { tf, processor, model };
+  })().catch((err) => {
+    dinov3Promise = null;
+    throw err;
+  });
+  return dinov3Promise;
 }
 
 function l2NormalizeAndQuantize(floatData) {
@@ -53,22 +93,27 @@ function int8ToBase64(int8) {
   return btoa(bin);
 }
 
-async function embedImage(imgSrc, onStatus = () => {}) {
-  const { tf, processor, model } = await getSiglipEngine(onStatus);
-  const rawImg = await tf.RawImage.fromURL(imgSrc);
-  const inputs = await processor(rawImg);
-  const outputs = await model(inputs);
+function extractEmbeddingFromOutputs(outputs) {
   const tensor = outputs.pooler_output || outputs.last_hidden_state;
   const dims = tensor.dims;
-  const vecLen = dims[dims.length - 1]; // 768 for siglip2-base-patch16-224
+  const vecLen = dims[dims.length - 1];
   const slice = tensor.data.length === vecLen ? tensor.data : tensor.data.subarray(0, vecLen);
   return l2NormalizeAndQuantize(slice);
 }
 
-async function loadVectorPack(fresh = false) {
-  if (cachedPack && !fresh) return cachedPack;
-  const res = await fetch(`/api/vectors/pack?engine=siglip2${fresh ? '&fresh=1' : ''}`);
-  if (!res.ok) throw new Error('تعذر تحميل فهرس الصور');
+async function embedImageWith(engineName, imgSrc, onStatus = () => {}) {
+  const { tf, processor, model } =
+    engineName === 'dinov3' ? await getDinov3Engine(onStatus) : await getSiglipEngine(onStatus);
+  const rawImg = await tf.RawImage.fromURL(imgSrc);
+  const inputs = await processor(rawImg);
+  const outputs = await model(inputs);
+  return extractEmbeddingFromOutputs(outputs);
+}
+
+async function loadVectorPack(engineName = 'siglip2', fresh = false) {
+  if (cachedPacks[engineName] && !fresh) return cachedPacks[engineName];
+  const res = await fetch(`/api/vectors/pack?engine=${encodeURIComponent(engineName)}${fresh ? '&fresh=1' : ''}`);
+  if (!res.ok) throw new Error(`تعذر تحميل فهرس ${engineName}`);
   const buf = await res.arrayBuffer();
   const view = new DataView(buf);
   const bytes = new Uint8Array(buf);
@@ -88,8 +133,8 @@ async function loadVectorPack(fresh = false) {
     vecs[i] = new Int8Array(buf, off, vecLen);
     off += vecLen;
   }
-  cachedPack = { count, ids, vecs };
-  return cachedPack;
+  cachedPacks[engineName] = { count, ids, vecs };
+  return cachedPacks[engineName];
 }
 
 function cosineInt8(a, b) {
@@ -149,18 +194,18 @@ async function runWorkersAISearch(imgSrc, onStatus = () => {}) {
   return data;
 }
 
-async function runSiglipSearch(imgSrc, topK = 40, onStatus = () => {}) {
-  const pack = await loadVectorPack(false);
+async function runVisualEngineSearch(engineName, imgSrc, topK = 50, onStatus = () => {}) {
+  const pack = await loadVectorPack(engineName, false);
   if (!pack || pack.count === 0) {
     return { indexedCount: 0, matches: [] };
   }
-  const queryVec = await embedImage(imgSrc, onStatus);
+  const queryVec = await embedImageWith(engineName, imgSrc, onStatus);
   const scored = new Array(pack.count);
   for (let i = 0; i < pack.count; i++) {
     scored[i] = {
       id: pack.ids[i],
       score: Math.max(0, Math.min(100, Math.round(cosineInt8(queryVec, pack.vecs[i]) * 100))),
-      source: 'siglip',
+      source: engineName,
     };
   }
   scored.sort((a, b) => b.score - a.score);
@@ -183,6 +228,7 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
     return {
       mode: 'ai',
       indexedCount: -1,
+      dinov3Count: 0,
       nameAr: ai.nameAr || '',
       keywords: ai.keywords || [],
       ocrText: ai.ocrText || [],
@@ -195,30 +241,34 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
     };
   }
 
-  if (mode === 'siglip2' || mode === 'dinov2') {
-    onStatus('📦 جاري فحص فهرس Google SigLIP 2...');
-    const sig = await runSiglipSearch(imgSrc, topK, onStatus);
+  if (mode === 'siglip2' || mode === 'dinov3') {
+    const label = mode === 'dinov3' ? 'Meta DINOv3' : 'Google SigLIP 2';
+    onStatus(`📦 جاري فحص فهرس ${label}...`);
+    const vis = await runVisualEngineSearch(mode, imgSrc, topK, onStatus);
     return {
-      mode: 'siglip2',
-      indexedCount: sig.indexedCount,
+      mode,
+      indexedCount: vis.indexedCount,
+      dinov3Count: mode === 'dinov3' ? vis.indexedCount : 0,
       nameAr: '',
       keywords: [],
       ocrText: [],
-      matches: sig.matches.filter((m) => m.score >= 35),
+      matches: vis.matches.filter((m) => m.score >= 32),
     };
   }
 
-  // Hybrid Mode: Google SigLIP 2 (768-dim semantic visual) + Cloudflare Workers AI (Vision + OCR) + Smart Rerank!
-  onStatus('⚡ جاري البحث الذكي المدمج (Google SigLIP 2 + Workers AI + OCR)...');
-  const [aiResult, sigResult] = await Promise.allSettled([
+  // TRIPLE FUSION MODE: Google SigLIP 2 + Meta DINOv3 + Cloudflare Workers AI (Vision + OCR) in parallel!
+  onStatus('🏆 جاري البحث الثلاثي المدمج (SigLIP 2 + DINOv3 + Workers AI OCR)...');
+  const [aiResult, sigResult, d3Result] = await Promise.allSettled([
     runWorkersAISearch(imgSrc, () => {}),
-    runSiglipSearch(imgSrc, Math.max(topK, 50), (msg) => onStatus(msg)),
+    runVisualEngineSearch('siglip2', imgSrc, 60, (msg) => onStatus(msg)),
+    runVisualEngineSearch('dinov3', imgSrc, 60, () => {}),
   ]);
 
   const ai = aiResult.status === 'fulfilled' ? aiResult.value : null;
   const sig = sigResult.status === 'fulfilled' ? sigResult.value : { indexedCount: 0, matches: [] };
+  const d3 = d3Result.status === 'fulfilled' ? d3Result.value : { indexedCount: 0, matches: [] };
 
-  if (!ai && sig.matches.length === 0) {
+  if (!ai && sig.matches.length === 0 && d3.matches.length === 0) {
     const errMsg = aiResult.status === 'rejected' ? aiResult.reason?.message : 'تعذر البحث';
     throw new Error(errMsg || 'تعذر البحث بالصورة');
   }
@@ -226,51 +276,60 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
   const aiMatches = ai?.matches || [];
   const aiHasStrongMatches = aiMatches.some((m) => m.score >= 50);
 
-  // Smart Multi-Signal Fusion & Off-Category Reranking
   const fusedMap = new Map();
+  const ensure = (id) => {
+    let cur = fusedMap.get(id);
+    if (!cur) {
+      cur = { id, sigScore: 0, d3Score: 0, aiScore: 0, ocrHit: false };
+      fusedMap.set(id, cur);
+    }
+    return cur;
+  };
+
   for (const m of sig.matches || []) {
-    if (m.score < 38) continue;
-    fusedMap.set(m.id, {
-      id: m.id,
-      sigScore: m.score,
-      aiScore: 0,
-      ocrHit: false,
-    });
+    if (m.score >= 38) ensure(m.id).sigScore = m.score;
+  }
+  for (const m of d3.matches || []) {
+    if (m.score >= 35) ensure(m.id).d3Score = m.score;
   }
   for (const m of aiMatches) {
-    const cur = fusedMap.get(m.id);
-    if (cur) {
-      cur.aiScore = m.score;
-      cur.ocrHit = !!m.ocrHit;
-    } else {
-      fusedMap.set(m.id, {
-        id: m.id,
-        sigScore: 0,
-        aiScore: m.score,
-        ocrHit: !!m.ocrHit,
-      });
-    }
+    const c = ensure(m.id);
+    c.aiScore = m.score;
+    c.ocrHit = !!m.ocrHit;
   }
 
   const fused = [];
   for (const item of fusedMap.values()) {
+    const hasSig = item.sigScore > 0;
+    const hasD3 = item.d3Score > 0;
+    const hasAi = item.aiScore > 0;
     let score = 0;
-    let source = 'siglip';
-    if (item.sigScore > 0 && item.aiScore > 0) {
-      // Matched BOTH visually (SigLIP 2) AND semantically/OCR (Workers AI) -> top priority!
-      score = Math.min(99, Math.round(item.sigScore * 0.62 + item.aiScore * 0.38 + (item.ocrHit ? 20 : 14)));
+    let source = 'siglip2';
+
+    if (hasSig && hasD3 && hasAi) {
+      // TRIPLE MATCH (SigLIP 2 + DINOv3 + Workers AI/OCR) -> highest confidence!
+      score = Math.min(99, Math.round(item.sigScore * 0.45 + item.d3Score * 0.35 + item.aiScore * 0.20 + (item.ocrHit ? 22 : 16)));
+      source = 'triple';
+    } else if (hasSig && hasD3) {
+      // Visual Ensemble (SigLIP 2 + DINOv3 agree on both semantics and geometry!)
+      const raw = Math.round(item.sigScore * 0.55 + item.d3Score * 0.45 + 8);
+      score = raw >= 72 || !aiHasStrongMatches ? Math.min(97, raw) : Math.round(raw * 0.82);
       source = 'both';
-    } else if (item.sigScore > 0) {
-      // Visual-only match: penalize medium/weak visual matches if AI already found strong category matches
-      // (prevents unrelated items on white/wooden backgrounds from crowding top results)
-      score = item.sigScore >= 74 || !aiHasStrongMatches
-        ? item.sigScore
-        : Math.round(item.sigScore * 0.72);
-      source = 'siglip';
+    } else if ((hasSig || hasD3) && hasAi) {
+      const vis = Math.max(item.sigScore, item.d3Score);
+      score = Math.min(98, Math.round(vis * 0.6 + item.aiScore * 0.4 + (item.ocrHit ? 18 : 12)));
+      source = 'both';
+    } else if (hasSig) {
+      score = item.sigScore >= 74 || !aiHasStrongMatches ? item.sigScore : Math.round(item.sigScore * 0.72);
+      source = 'siglip2';
+    } else if (hasD3) {
+      score = item.d3Score >= 74 || !aiHasStrongMatches ? item.d3Score : Math.round(item.d3Score * 0.72);
+      source = 'dinov3';
     } else {
       score = Math.min(90, item.aiScore);
       source = 'ai';
     }
+
     if (score >= 38) {
       fused.push({ id: item.id, score, source, ocrHit: item.ocrHit });
     }
@@ -280,6 +339,7 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
   return {
     mode: 'hybrid',
     indexedCount: sig.indexedCount || 0,
+    dinov3Count: d3.indexedCount || 0,
     nameAr: ai?.nameAr || '',
     keywords: ai?.keywords || [],
     ocrText: ai?.ocrText || [],
@@ -287,20 +347,25 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
   };
 }
 
-export async function indexMissingProducts({ onProgress = () => {}, shouldStop = () => false, maxItems = 0 } = {}) {
-  const { tf, processor, model } = await getSiglipEngine((msg) => onProgress({ message: msg }));
-  const statsRes = await fetch('/api/vectors/stats?engine=siglip2').then((r) => r.json());
+async function indexEngineMissing(engineName, { onProgress = () => {}, shouldStop = () => false, maxItems = 0 } = {}) {
+  const { tf, processor, model } =
+    engineName === 'dinov3'
+      ? await getDinov3Engine((msg) => onProgress({ message: msg }))
+      : await getSiglipEngine((msg) => onProgress({ message: msg }));
+
+  const statsRes = await fetch(`/api/vectors/stats?engine=${engineName}`).then((r) => r.json());
   let indexed = statsRes.indexed || 0;
   const total = statsRes.total || 0;
   let sessionSaved = 0;
   let failed = 0;
+  const label = engineName === 'dinov3' ? 'Meta DINOv3' : 'Google SigLIP 2';
 
-  onProgress({ indexed, total, sessionSaved, message: '🚀 بدء فهرسة الصور بـ Google SigLIP 2...' });
+  onProgress({ indexed, total, sessionSaved, message: `🚀 بدء فهرسة الصور بـ ${label}...` });
 
   while (!shouldStop()) {
     if (maxItems > 0 && sessionSaved >= maxItems) break;
     const batchLim = maxItems > 0 ? Math.min(10, Math.max(1, maxItems - sessionSaved)) : 10;
-    const { items = [] } = await fetch(`/api/vectors/missing?engine=siglip2&limit=${batchLim}`).then((r) => r.json());
+    const { items = [] } = await fetch(`/api/vectors/missing?engine=${engineName}&limit=${batchLim}`).then((r) => r.json());
     if (items.length === 0) break;
 
     const toUpload = [];
@@ -318,10 +383,7 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
           const rawImg = await tf.RawImage.fromURL(blobUrl);
           const inputs = await processor(rawImg);
           const outputs = await model(inputs);
-          const tensor = outputs.pooler_output || outputs.last_hidden_state;
-          const vecLen = tensor.dims[tensor.dims.length - 1];
-          const slice = tensor.data.length === vecLen ? tensor.data : tensor.data.subarray(0, vecLen);
-          const qVec = l2NormalizeAndQuantize(slice);
+          const qVec = extractEmbeddingFromOutputs(outputs);
           toUpload.push({ id: item.id, vecBase64: int8ToBase64(qVec) });
         } finally {
           URL.revokeObjectURL(blobUrl);
@@ -334,25 +396,25 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
         indexed: indexed + toUpload.length,
         total,
         sessionSaved: sessionSaved + toUpload.length,
-        message: `🧠 تم فهرسة ${(indexed + toUpload.length).toLocaleString('en-US')} من ${total.toLocaleString('en-US')} منتج بـ SigLIP 2...`,
+        message: `🧠 [${label}] تم فهرسة ${(indexed + toUpload.length).toLocaleString('en-US')} من ${total.toLocaleString('en-US')} منتج...`,
       });
     }
 
     if (toUpload.length > 0) {
-      const upRes = await fetch('/api/vectors/upload?engine=siglip2', {
+      const upRes = await fetch(`/api/vectors/upload?engine=${engineName}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ engine: 'siglip2', items: toUpload }),
+        body: JSON.stringify({ engine: engineName, items: toUpload }),
       }).then((r) => r.json());
       const saved = upRes.saved || toUpload.length;
       indexed += saved;
       sessionSaved += saved;
-      cachedPack = null;
+      cachedPacks[engineName] = null;
       onProgress({
         indexed,
         total,
         sessionSaved,
-        message: `✅ تم حفظ ${indexed.toLocaleString('en-US')} من ${total.toLocaleString('en-US')} منتج (SigLIP 2)`,
+        message: `✅ [${label}] تم حفظ ${indexed.toLocaleString('en-US')} من ${total.toLocaleString('en-US')} منتج`,
       });
     } else if (failed > 25) {
       break;
@@ -362,6 +424,20 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
   return { indexed, total, sessionSaved, stopped: shouldStop() };
 }
 
+export async function indexMissingProducts(opts = {}) {
+  const sigRes = await indexEngineMissing('siglip2', opts);
+  if (opts.shouldStop?.()) return sigRes;
+  const d3Res = await indexEngineMissing('dinov3', opts);
+  return {
+    indexed: sigRes.indexed,
+    dinov3Indexed: d3Res.indexed,
+    total: sigRes.total,
+    sessionSaved: sigRes.sessionSaved + d3Res.sessionSaved,
+    stopped: d3Res.stopped,
+  };
+}
+
 export function clearVectorCache() {
-  cachedPack = null;
+  cachedPacks.siglip2 = null;
+  cachedPacks.dinov3 = null;
 }

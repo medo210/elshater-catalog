@@ -1003,10 +1003,16 @@ export default {
       return json({ ok: true, restored: toRestore.length });
     }
 
-    // 1.47 Visual Search Vector APIs (SigLIP 2 768-dim & DINOv2 384-dim Int8 vectors stored in D1)
+    // 1.47 Visual Search Vector APIs (SigLIP 2 768-dim, Meta DINOv3 384-dim, DINOv2 384-dim Int8 vectors in D1)
     const resolveVecTable = async (engineParam) => {
       const eng = String(engineParam || 'siglip2').toLowerCase();
       if (eng === 'dinov2') return { eng: 'dinov2', table: 'image_vectors' };
+      if (eng === 'dinov3') {
+        await env.DB.prepare(
+          'CREATE TABLE IF NOT EXISTS image_vectors_dinov3 (id TEXT PRIMARY KEY, vec BLOB NOT NULL)'
+        ).run();
+        return { eng: 'dinov3', table: 'image_vectors_dinov3' };
+      }
       await env.DB.prepare(
         'CREATE TABLE IF NOT EXISTS image_vectors_siglip (id TEXT PRIMARY KEY, vec BLOB NOT NULL)'
       ).run();
@@ -1014,14 +1020,26 @@ export default {
     };
 
     if (pathname === '/api/vectors/stats' && request.method === 'GET') {
-      const { eng, table } = await resolveVecTable(url.searchParams.get('engine'));
-      const [idxRow, totRow] = await Promise.all([
+      const engParam = url.searchParams.get('engine');
+      const { eng, table } = await resolveVecTable(engParam);
+      await env.DB.prepare(
+        'CREATE TABLE IF NOT EXISTS image_vectors_dinov3 (id TEXT PRIMARY KEY, vec BLOB NOT NULL)'
+      ).run();
+      const [idxRow, totRow, dino3Row] = await Promise.all([
         env.DB.prepare(
           `SELECT COUNT(*) AS c FROM ${table} v INNER JOIN products p ON p.id = v.id WHERE p.is_archived = 0`
         ).first(),
         env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE is_archived = 0').first(),
+        env.DB.prepare(
+          'SELECT COUNT(*) AS c FROM image_vectors_dinov3 v INNER JOIN products p ON p.id = v.id WHERE p.is_archived = 0'
+        ).first(),
       ]);
-      return json({ engine: eng, indexed: idxRow?.c || 0, total: totRow?.c || 0 });
+      return json({
+        engine: eng,
+        indexed: idxRow?.c || 0,
+        total: totRow?.c || 0,
+        dinov3Indexed: dino3Row?.c || 0,
+      });
     }
 
     if (pathname === '/api/vectors/missing' && request.method === 'GET') {
@@ -1786,11 +1804,12 @@ Example: {"name_ar":"عصارة برتقال كهرباء سوناي","keywords"
       });
     }
 
-    // 5b. GET /api/hf/* — Same-origin Edge-cached proxy for SigLIP 2 & DINOv2 ONNX model files (fixes HuggingFace CORS)
+    // 5b. GET /api/hf/* — Same-origin Edge-cached proxy for SigLIP 2, DINOv3 & DINOv2 ONNX model files
     if (pathname.startsWith('/api/hf/') && (request.method === 'GET' || request.method === 'HEAD')) {
       const hfPath = pathname.slice('/api/hf/'.length);
       if (
         !hfPath.startsWith('onnx-community/siglip2-base-patch16-224-ONNX/') &&
+        !hfPath.startsWith('onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/') &&
         !hfPath.startsWith('Xenova/siglip-base-patch16-224/') &&
         !hfPath.startsWith('Xenova/dinov2-small/') &&
         !hfPath.startsWith('onnx-community/dinov2-small/')

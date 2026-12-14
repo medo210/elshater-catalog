@@ -257,17 +257,18 @@
     </div>
   </div>
 
-  <!-- Image Search Modal (Hybrid: Google SigLIP 2 + Workers AI Vision & OCR) -->
+  <!-- Image Search Modal (Triple Fusion: Google SigLIP 2 + Meta DINOv3 + Workers AI OCR) -->
   <div class="modal-backdrop hidden" id="imgSearchModal">
     <div class="modal-dialog img-search-dialog">
       <button class="modal-close" id="closeImgSearchModal">✕</button>
-      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (Google SigLIP 2 + AI)</h2>
-      <p class="muted small" style="margin-bottom:10px;">ارفع صورة أي منتج أو اسحبها هنا أو اضغط <strong>Ctrl+V</strong> — بيدمج ذكاء <strong>Google SigLIP 2</strong> لفهم نوع المنتج مع <strong>Workers AI + قراءة النصوص OCR</strong></p>
+      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (Triple AI Fusion)</h2>
+      <p class="muted small" style="margin-bottom:10px;">ارفع صورة أو الصق بـ <strong>Ctrl+V</strong> — بيدمج <strong>Google SigLIP 2</strong> + <strong>Meta DINOv3</strong> + <strong>Workers AI OCR</strong> معاً لأعلى دقة</p>
 
       <div class="img-mode-tabs" id="imgModeTabs">
-        <button type="button" class="img-mode-btn active" data-img-mode="hybrid">⚡ ذكي مدمج (الكل)</button>
-        <button type="button" class="img-mode-btn" data-img-mode="ai">🤖 فوري + OCR (بدون فهرسة)</button>
-        <button type="button" class="img-mode-btn" data-img-mode="siglip2">🧠 بصري دقيق (SigLIP 2)</button>
+        <button type="button" class="img-mode-btn active" data-img-mode="hybrid">🏆 ثلاثي مدمج (الأقوى)</button>
+        <button type="button" class="img-mode-btn" data-img-mode="ai">🤖 فوري + OCR</button>
+        <button type="button" class="img-mode-btn" data-img-mode="siglip2">🧠 SigLIP 2</button>
+        <button type="button" class="img-mode-btn" data-img-mode="dinov3">🔥 DINOv3</button>
       </div>
 
       <div class="img-dropzone" id="imgDropzone">
@@ -286,7 +287,7 @@
       <div class="img-indexer-box">
         <div class="img-indexer-head">
           <div>
-            <strong>🧠 فهرس البحث البصري (Google SigLIP 2)</strong>
+            <strong>🧠 فهرس البحث البصري (SigLIP 2 + DINOv3)</strong>
             <div class="small muted" id="vectorStatsText">جاري فحص عدد الصور المفهرسة...</div>
           </div>
           <div style="display:flex;gap:6px;">

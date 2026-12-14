@@ -579,7 +579,7 @@ function renderProducts() {
 
       const simIconSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>';
       const simSrcTag = state.imageSearchSources.get(p.id);
-      const simIcon = simSrcTag === 'both' ? '⚡' : simSrcTag === 'ai' ? '🤖' : '🧠';
+      const simIcon = simSrcTag === 'triple' ? '🏆' : simSrcTag === 'both' ? '⚡' : simSrcTag === 'dinov3' ? '🔥' : simSrcTag === 'ai' ? '🤖' : '🧠';
 
       return `
         <article class="product-card" data-card-id="${escapeHtml(p.id)}">
@@ -1949,11 +1949,14 @@ async function refreshVectorStats() {
     const data = await res.json();
     const el = $('#vectorStatsText');
     if (el) {
-      el.textContent = `مفهرس (SigLIP 2): ${(data.indexed || 0).toLocaleString('en-US')} من أصل ${(data.total || 0).toLocaleString('en-US')} منتج نشط`;
+      const tot = (data.total || 0).toLocaleString('en-US');
+      const s2 = (data.indexed || 0).toLocaleString('en-US');
+      const d3 = (data.dinov3Indexed || 0).toLocaleString('en-US');
+      el.textContent = `SigLIP 2: ${s2}/${tot} • DINOv3: ${d3}/${tot}`;
     }
     return data;
   } catch {
-    return { indexed: 0, total: 0 };
+    return { indexed: 0, total: 0, dinov3Indexed: 0 };
   }
 }
 
@@ -1989,9 +1992,10 @@ async function runImageSearchWithSrc(imgSrc) {
   if (tagsEl) tagsEl.classList.add('hidden');
 
   const modeLabels = {
-    hybrid: '⚡ ذكي مدمج (Google SigLIP 2 + Workers AI + OCR)',
+    hybrid: '🏆 ثلاثي مدمج (SigLIP 2 + DINOv3 + Workers AI OCR)',
     ai: '🤖 ذكاء فوري + OCR (Workers AI)',
-    siglip2: '🧠 بصري دقيق (Google SigLIP 2)',
+    siglip2: '🧠 بصري (Google SigLIP 2)',
+    dinov3: '🔥 هندسي دقيق (Meta DINOv3)',
   };
   statusEl.textContent = `⏳ جاري البحث بوضع: ${modeLabels[state.imageSearchMode] || modeLabels.hybrid}...`;
 
@@ -2006,8 +2010,8 @@ async function runImageSearchWithSrc(imgSrc) {
     renderAiTagsInto(tagsEl, res);
 
     if (res.matches.length === 0) {
-      if (state.imageSearchMode === 'siglip2' && res.indexedCount === 0) {
-        statusEl.textContent = '⚠️ لم تتم فهرسة صور المنتجات بـ SigLIP 2 بعد — اضغط "🚀 فهرسة الصور" أو اختر وضع "🤖 فوري + OCR" للبحث فوراً بدون فهرسة!';
+      if ((state.imageSearchMode === 'siglip2' || state.imageSearchMode === 'dinov3') && res.indexedCount === 0) {
+        statusEl.textContent = '⚠️ لم تتم فهرسة صور هذا المحرك بعد — اضغط "🚀 فهرسة الصور" أو اختر وضع "🏆 ثلاثي مدمج"!';
       } else {
         statusEl.textContent = '🔎 لم نجد منتجات مطابقة — جرب التبديل بين أوضاع البحث بالأعلى أو اضغط على أي كلمة من الكلمات المستخرجة.';
       }
@@ -2033,7 +2037,9 @@ async function runImageSearchWithSrc(imgSrc) {
     $('#imgSearchBannerSub').textContent =
       state.imageSearchMode === 'ai'
         ? `أقرب ${state.products.length} منتج من كامل الكتالوج عبر Workers AI + OCR`
-        : `أقرب ${state.products.length} منتج (فهرس SigLIP 2: ${(res.indexedCount || 0).toLocaleString('en-US')} منتج)`;
+        : state.imageSearchMode === 'dinov3'
+          ? `أقرب ${state.products.length} منتج (فهرس DINOv3: ${(res.indexedCount || 0).toLocaleString('en-US')} منتج)`
+          : `أقرب ${state.products.length} منتج (SigLIP 2: ${(res.indexedCount || 0).toLocaleString('en-US')} • DINOv3: ${(res.dinov3Count || 0).toLocaleString('en-US')})`;
     renderAiTagsInto($('#imgSearchBannerTags'), res);
     $('#imgSearchActiveBanner').classList.remove('hidden');
     $('#imgSearchModal').classList.add('hidden');

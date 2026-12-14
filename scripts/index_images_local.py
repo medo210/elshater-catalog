@@ -33,27 +33,97 @@ DEFAULT_SITE = "https://elshater-catalog.ammareweda1.workers.dev"
 SIGLIP2_ONNX_URL = (
     "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/main/onnx/vision_model_q4.onnx"
 )
+DINOV3_ONNX_GRAPH_URL = (
+    "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/main/onnx/model_q4.onnx"
+)
+DINOV3_ONNX_DATA_URL = (
+    "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/main/onnx/model_q4.onnx_data"
+)
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache")
 
 
-def download_siglip2_onnx() -> str:
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    path = os.path.join(CACHE_DIR, "siglip2_vision_q4.onnx")
-    if os.path.exists(path) and os.path.getsize(path) > 50_000_000:
-        return path
-    print("[AI] Downloading Google SigLIP 2 ONNX (63 MB, cached once)...")
-    with requests.get(SIGLIP2_ONNX_URL, stream=True, timeout=120) as r:
+def _download_file(url: str, dest: str, min_bytes: int, desc: str) -> str:
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.exists(dest) and os.path.getsize(dest) >= min_bytes:
+        return dest
+    print(f"[AI] Downloading {desc}...")
+    with requests.get(url, stream=True, timeout=120) as r:
         r.raise_for_status()
         total = int(r.headers.get("Content-Length", 0))
-        with open(path + ".tmp", "wb") as f, tqdm(
-            total=total, unit="B", unit_scale=True, desc="SigLIP2 ONNX"
+        with open(dest + ".tmp", "wb") as f, tqdm(
+            total=total, unit="B", unit_scale=True, desc=desc
         ) as bar:
             for chunk in r.iter_content(chunk_size=1024 * 256):
                 if chunk:
                     f.write(chunk)
                     bar.update(len(chunk))
-    os.replace(path + ".tmp", path)
-    return path
+    os.replace(dest + ".tmp", dest)
+    return dest
+
+
+def download_siglip2_onnx() -> str:
+    return _download_file(
+        SIGLIP2_ONNX_URL,
+        os.path.join(CACHE_DIR, "siglip2_vision_q4.onnx"),
+        50_000_000,
+        "SigLIP2 ONNX",
+    )
+
+
+def download_dinov3_onnx() -> str:
+    d3_dir = os.path.join(CACHE_DIR, "dinov3")
+    graph_path = _download_file(
+        DINOV3_ONNX_GRAPH_URL,
+        os.path.join(d3_dir, "model_q4.onnx"),
+        100_000,
+        "DINOv3 Graph",
+    )
+    _download_file(
+        DINOV3_ONNX_DATA_URL,
+        os.path.join(d3_dir, "model_q4.onnx_data"),
+        10_000_000,
+        "DINOv3 Weights (15MB)",
+    )
+    return graph_path
+
+
+class Dinov3OnnxEngine:
+    MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+    def __init__(self):
+        import onnxruntime as ort
+
+        model_path = download_dinov3_onnx()
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = max(1, os.cpu_count() or 4)
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if "CUDAExecutionProvider" in ort.get_available_providers()
+            else ["CPUExecutionProvider"]
+        )
+        print(f"[AI] Loading Meta DINOv3 ONNX on {providers[0]} ({opts.intra_op_num_threads} threads)...")
+        self.sess = ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+        self.input_name = self.sess.get_inputs()[0].name
+        out_names = [o.name for o in self.sess.get_outputs()]
+        self.output_name = "pooler_output" if "pooler_output" in out_names else out_names[-1]
+
+    def embed_batch(self, images: list[Image.Image]) -> np.ndarray:
+        batch = []
+        for img in images:
+            im = img.resize((224, 224), Image.BILINEAR)
+            arr = np.asarray(im, dtype=np.float32) / 255.0
+            arr = (arr - self.MEAN) / self.STD
+            arr = np.transpose(arr, (2, 0, 1))
+            batch.append(arr)
+        pixel_values = np.stack(batch, axis=0).astype(np.float32)
+        out = self.sess.run([self.output_name], {self.input_name: pixel_values})[0]
+        if out.ndim == 3:
+            out = out[:, 0, :]
+        norms = np.linalg.norm(out, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return out / norms
 
 
 class Siglip2OnnxEngine:
@@ -153,6 +223,8 @@ def quantize_int8(vecs: np.ndarray) -> np.ndarray:
 def create_engine(args):
     if args.model == "siglip2" and not args.use_torch:
         return Siglip2OnnxEngine()
+    if args.model == "dinov3" and not args.use_torch:
+        return Dinov3OnnxEngine()
     return TorchVisionEngine(args.model, args.hf_token)
 
 
@@ -161,7 +233,7 @@ def run_index(args):
     session = requests.Session()
     session.headers.update({"User-Agent": "Elshater-Local-Indexer/2.0"})
 
-    engine_param = "siglip2" if args.model == "siglip2" else "dinov2"
+    engine_param = args.model
     stats = session.get(f"{args.site}/api/vectors/stats?engine={engine_param}", timeout=20).json()
     indexed = stats.get("indexed", 0)
     total = stats.get("total", 0)
@@ -173,7 +245,7 @@ def run_index(args):
 
     local_ids = []
     local_vecs = []
-    upload_to_cloud = (args.model in ("siglip2", "dinov2")) or args.force_upload
+    upload_to_cloud = True
     failed_ids = set()
 
     pbar = tqdm(total=remaining, desc=f"Indexing ({args.model})", unit="img")
