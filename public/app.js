@@ -1945,11 +1945,11 @@ async function autoIndexNewProductsInBackground(newCount = 10) {
 
 async function refreshVectorStats() {
   try {
-    const res = await fetch('/api/vectors/stats');
+    const res = await fetch('/api/vectors/stats?engine=siglip2');
     const data = await res.json();
     const el = $('#vectorStatsText');
     if (el) {
-      el.textContent = `مفهرس: ${(data.indexed || 0).toLocaleString('en-US')} من أصل ${(data.total || 0).toLocaleString('en-US')} منتج نشط`;
+      el.textContent = `مفهرس (SigLIP 2): ${(data.indexed || 0).toLocaleString('en-US')} من أصل ${(data.total || 0).toLocaleString('en-US')} منتج نشط`;
     }
     return data;
   } catch {
@@ -1989,9 +1989,9 @@ async function runImageSearchWithSrc(imgSrc) {
   if (tagsEl) tagsEl.classList.add('hidden');
 
   const modeLabels = {
-    hybrid: '⚡ ذكي مدمج (Workers AI + OCR + DINOv2)',
+    hybrid: '⚡ ذكي مدمج (Google SigLIP 2 + Workers AI + OCR)',
     ai: '🤖 ذكاء فوري + OCR (Workers AI)',
-    dinov2: '🧠 بصري دقيق (DINOv2)',
+    siglip2: '🧠 بصري دقيق (Google SigLIP 2)',
   };
   statusEl.textContent = `⏳ جاري البحث بوضع: ${modeLabels[state.imageSearchMode] || modeLabels.hybrid}...`;
 
@@ -2006,8 +2006,8 @@ async function runImageSearchWithSrc(imgSrc) {
     renderAiTagsInto(tagsEl, res);
 
     if (res.matches.length === 0) {
-      if (state.imageSearchMode === 'dinov2' && res.indexedCount === 0) {
-        statusEl.textContent = '⚠️ لم تتم فهرسة صور المنتجات بعد — اضغط "🚀 فهرسة الصور" أو اختر وضع "🤖 فوري + OCR" للبحث فوراً بدون فهرسة!';
+      if (state.imageSearchMode === 'siglip2' && res.indexedCount === 0) {
+        statusEl.textContent = '⚠️ لم تتم فهرسة صور المنتجات بـ SigLIP 2 بعد — اضغط "🚀 فهرسة الصور" أو اختر وضع "🤖 فوري + OCR" للبحث فوراً بدون فهرسة!';
       } else {
         statusEl.textContent = '🔎 لم نجد منتجات مطابقة — جرب التبديل بين أوضاع البحث بالأعلى أو اضغط على أي كلمة من الكلمات المستخرجة.';
       }
@@ -2033,7 +2033,7 @@ async function runImageSearchWithSrc(imgSrc) {
     $('#imgSearchBannerSub').textContent =
       state.imageSearchMode === 'ai'
         ? `أقرب ${state.products.length} منتج من كامل الكتالوج عبر Workers AI + OCR`
-        : `أقرب ${state.products.length} منتج (فهرس DINOv2: ${(res.indexedCount || 0).toLocaleString('en-US')} منتج)`;
+        : `أقرب ${state.products.length} منتج (فهرس SigLIP 2: ${(res.indexedCount || 0).toLocaleString('en-US')} منتج)`;
     renderAiTagsInto($('#imgSearchBannerTags'), res);
     $('#imgSearchActiveBanner').classList.remove('hidden');
     $('#imgSearchModal').classList.add('hidden');
@@ -2155,7 +2155,7 @@ function bindImageSearchEvents() {
     $('#indexerProgressWrap').classList.remove('hidden');
     const msgEl = $('#indexerStatusMsg');
     const fillEl = $('#indexerProgressFill');
-    msgEl.textContent = '⏳ جاري تحميل نموذج DINOv2...';
+    msgEl.textContent = '⏳ جاري تحميل نموذج Google SigLIP 2...';
 
     try {
       const mod = await loadImageSearchModule();
@@ -2173,7 +2173,7 @@ function bindImageSearchEvents() {
       msgEl.textContent = res.stopped
         ? `⏹️ تم إيقاف الفهرسة وحفظ ${res.sessionSaved} صورة جديدة (الإجمالي المفهرس: ${res.indexed}).`
         : `✅ اكتملت الفهرسة! تم فهرسة ${res.indexed.toLocaleString('en-US')} منتج وجاهز للبحث بالصورة.`;
-      showToast(`تم فهرسة ${res.sessionSaved} صورة جديدة بـ DINOv2 ✅`);
+      showToast(`تم فهرسة ${res.sessionSaved} صورة جديدة بـ SigLIP 2 ✅`);
     } catch (err) {
       msgEl.textContent = `❌ خطأ في الفهرسة: ${err.message}`;
     } finally {

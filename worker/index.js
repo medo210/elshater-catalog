@@ -1003,23 +1003,34 @@ export default {
       return json({ ok: true, restored: toRestore.length });
     }
 
-    // 1.47 Visual Search Vector APIs (DINOv2 384-dim Int8 vectors stored in D1)
+    // 1.47 Visual Search Vector APIs (SigLIP 2 768-dim & DINOv2 384-dim Int8 vectors stored in D1)
+    const resolveVecTable = async (engineParam) => {
+      const eng = String(engineParam || 'siglip2').toLowerCase();
+      if (eng === 'dinov2') return { eng: 'dinov2', table: 'image_vectors' };
+      await env.DB.prepare(
+        'CREATE TABLE IF NOT EXISTS image_vectors_siglip (id TEXT PRIMARY KEY, vec BLOB NOT NULL)'
+      ).run();
+      return { eng: 'siglip2', table: 'image_vectors_siglip' };
+    };
+
     if (pathname === '/api/vectors/stats' && request.method === 'GET') {
+      const { eng, table } = await resolveVecTable(url.searchParams.get('engine'));
       const [idxRow, totRow] = await Promise.all([
         env.DB.prepare(
-          'SELECT COUNT(*) AS c FROM image_vectors v INNER JOIN products p ON p.id = v.id WHERE p.is_archived = 0'
+          `SELECT COUNT(*) AS c FROM ${table} v INNER JOIN products p ON p.id = v.id WHERE p.is_archived = 0`
         ).first(),
         env.DB.prepare('SELECT COUNT(*) AS c FROM products WHERE is_archived = 0').first(),
       ]);
-      return json({ indexed: idxRow?.c || 0, total: totRow?.c || 0 });
+      return json({ engine: eng, indexed: idxRow?.c || 0, total: totRow?.c || 0 });
     }
 
     if (pathname === '/api/vectors/missing' && request.method === 'GET') {
+      const { table } = await resolveVecTable(url.searchParams.get('engine'));
       const limit = Math.min(40, Math.max(1, Number(url.searchParams.get('limit')) || 20));
       const { results } = await env.DB.prepare(
         `SELECT p.id, p.channel, p.message_id, p.remote_images
          FROM products p
-         LEFT JOIN image_vectors v ON v.id = p.id
+         LEFT JOIN ${table} v ON v.id = p.id
          WHERE p.is_archived = 0 AND v.id IS NULL
          ORDER BY p.date_ms DESC
          LIMIT ?`
@@ -1042,6 +1053,7 @@ export default {
 
     if (pathname === '/api/vectors/upload' && request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
+      const { table } = await resolveVecTable(url.searchParams.get('engine') || body.engine);
       const items = Array.isArray(body.items) ? body.items : [];
       if (items.length === 0) return json({ ok: true, saved: 0 });
 
@@ -1054,7 +1066,7 @@ export default {
         if (bytes.length < 64) continue;
         stmts.push(
           env.DB.prepare(
-            'INSERT INTO image_vectors (id, vec) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET vec=excluded.vec'
+            `INSERT INTO ${table} (id, vec) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET vec=excluded.vec`
           ).bind(String(it.id), bytes)
         );
       }
@@ -1065,9 +1077,10 @@ export default {
     }
 
     if (pathname === '/api/vectors/pack' && request.method === 'GET') {
+      const { eng, table } = await resolveVecTable(url.searchParams.get('engine'));
       const fresh = url.searchParams.get('fresh') === '1';
       const cache = caches.default;
-      const cacheKey = new Request(`${url.origin}/api/vectors/pack`, { method: 'GET' });
+      const cacheKey = new Request(`${url.origin}/api/vectors/pack?engine=${eng}`, { method: 'GET' });
       if (!fresh) {
         const cached = await cache.match(cacheKey);
         if (cached) return cached;
@@ -1075,7 +1088,7 @@ export default {
 
       const { results } = await env.DB.prepare(
         `SELECT v.id, v.vec
-         FROM image_vectors v
+         FROM ${table} v
          INNER JOIN products p ON p.id = v.id
          WHERE p.is_archived = 0`
       ).all();
@@ -1773,10 +1786,12 @@ Example: {"name_ar":"عصارة برتقال كهرباء سوناي","keywords"
       });
     }
 
-    // 5b. GET /api/hf/* — Same-origin Edge-cached proxy for DINOv2 ONNX model files (fixes HuggingFace CORS)
+    // 5b. GET /api/hf/* — Same-origin Edge-cached proxy for SigLIP 2 & DINOv2 ONNX model files (fixes HuggingFace CORS)
     if (pathname.startsWith('/api/hf/') && (request.method === 'GET' || request.method === 'HEAD')) {
       const hfPath = pathname.slice('/api/hf/'.length);
       if (
+        !hfPath.startsWith('onnx-community/siglip2-base-patch16-224-ONNX/') &&
+        !hfPath.startsWith('Xenova/siglip-base-patch16-224/') &&
         !hfPath.startsWith('Xenova/dinov2-small/') &&
         !hfPath.startsWith('onnx-community/dinov2-small/')
       ) {

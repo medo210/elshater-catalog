@@ -257,17 +257,17 @@
     </div>
   </div>
 
-  <!-- Image Search Modal (Hybrid: Workers AI + OCR + DINOv2) -->
+  <!-- Image Search Modal (Hybrid: Google SigLIP 2 + Workers AI Vision & OCR) -->
   <div class="modal-backdrop hidden" id="imgSearchModal">
     <div class="modal-dialog img-search-dialog">
       <button class="modal-close" id="closeImgSearchModal">✕</button>
-      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (متعدد المحركات)</h2>
-      <p class="muted small" style="margin-bottom:10px;">ارفع صورة أي منتج أو اسحبها هنا أو اضغط <strong>Ctrl+V</strong> — بيدمج الذكاء البصري <strong>DINOv2</strong> مع <strong>Workers AI + قراءة النصوص OCR</strong></p>
+      <h2 style="margin-bottom:4px;">📷 البحث بالصورة (Google SigLIP 2 + AI)</h2>
+      <p class="muted small" style="margin-bottom:10px;">ارفع صورة أي منتج أو اسحبها هنا أو اضغط <strong>Ctrl+V</strong> — بيدمج ذكاء <strong>Google SigLIP 2</strong> لفهم نوع المنتج مع <strong>Workers AI + قراءة النصوص OCR</strong></p>
 
       <div class="img-mode-tabs" id="imgModeTabs">
         <button type="button" class="img-mode-btn active" data-img-mode="hybrid">⚡ ذكي مدمج (الكل)</button>
         <button type="button" class="img-mode-btn" data-img-mode="ai">🤖 فوري + OCR (بدون فهرسة)</button>
-        <button type="button" class="img-mode-btn" data-img-mode="dinov2">🧠 بصري دقيق (DINOv2)</button>
+        <button type="button" class="img-mode-btn" data-img-mode="siglip2">🧠 بصري دقيق (SigLIP 2)</button>
       </div>
 
       <div class="img-dropzone" id="imgDropzone">
@@ -286,7 +286,7 @@
       <div class="img-indexer-box">
         <div class="img-indexer-head">
           <div>
-            <strong>🧠 فهرس البحث البصري (DINOv2)</strong>
+            <strong>🧠 فهرس البحث البصري (Google SigLIP 2)</strong>
             <div class="small muted" id="vectorStatsText">جاري فحص عدد الصور المفهرسة...</div>
           </div>
           <div style="display:flex;gap:6px;">

@@ -33,6 +33,7 @@ from transformers import AutoImageProcessor, AutoModel
 DEFAULT_SITE = "https://elshater-catalog.ammareweda1.workers.dev"
 
 MODEL_MAP = {
+    "siglip2": "google/siglip2-base-patch16-224",
     "dinov2": "facebook/dinov2-small",
     "dinov3": "facebook/dinov3-vits16-pretrain-lvd1689m",
 }
@@ -44,7 +45,11 @@ def load_model(model_key: str, hf_token: str | None = None):
     print(f"[AI] Loading {model_id} on {device.upper()}...")
     kwargs = {"token": hf_token} if hf_token else {}
     processor = AutoImageProcessor.from_pretrained(model_id, **kwargs)
-    model = AutoModel.from_pretrained(model_id, **kwargs).to(device)
+    if model_key == "siglip2":
+        from transformers import SiglipVisionModel
+        model = SiglipVisionModel.from_pretrained(model_id, **kwargs).to(device)
+    else:
+        model = AutoModel.from_pretrained(model_id, **kwargs).to(device)
     model.eval()
     return processor, model, device
 
@@ -67,11 +72,10 @@ def download_image(session: requests.Session, site: str, item: dict):
 def embed_batch(processor, model, device: str, images: list[Image.Image]) -> np.ndarray:
     inputs = processor(images=images, return_tensors="pt").to(device)
     outputs = model(**inputs)
-    # Mean pooling over tokens (matches Transformers.js pooling='mean', normalize=True)
-    if hasattr(outputs, "last_hidden_state"):
-        feats = outputs.last_hidden_state.mean(dim=1)
-    elif hasattr(outputs, "pooler_output") and outputs.pooler_output is not None:
+    if hasattr(outputs, "pooler_output") and outputs.pooler_output is not None:
         feats = outputs.pooler_output
+    elif hasattr(outputs, "last_hidden_state"):
+        feats = outputs.last_hidden_state.mean(dim=1)
     else:
         feats = outputs[0].mean(dim=1)
     feats = feats.float().cpu().numpy()
@@ -89,14 +93,15 @@ def run_index(args):
     session = requests.Session()
     session.headers.update({"User-Agent": "Elshater-Local-Indexer/1.0"})
 
-    stats = session.get(f"{args.site}/api/vectors/stats", timeout=20).json()
+    engine_param = "siglip2" if args.model == "siglip2" else "dinov2"
+    stats = session.get(f"{args.site}/api/vectors/stats?engine={engine_param}", timeout=20).json()
     indexed = stats.get("indexed", 0)
     total = stats.get("total", 0)
-    print(f"[DB] Currently indexed: {indexed} / {total} active products")
+    print(f"[DB] Currently indexed ({engine_param}): {indexed} / {total} active products")
 
     local_ids = []
     local_vecs = []
-    upload_to_cloud = (args.model == "dinov2") or args.force_upload
+    upload_to_cloud = (args.model in ("siglip2", "dinov2")) or args.force_upload
     if args.model == "dinov3" and not args.force_upload:
         print("[Note] DINOv3 vectors differ from browser DINOv2; saving locally to", args.save_local)
         print("       (Pass --force-upload only if you want to overwrite cloud vectors.)")
@@ -107,7 +112,7 @@ def run_index(args):
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         while True:
             resp = session.get(
-                f"{args.site}/api/vectors/missing?limit={args.batch_size}",
+                f"{args.site}/api/vectors/missing?engine={engine_param}&limit={args.batch_size}",
                 timeout=30,
             ).json()
             items = resp.get("items", [])
@@ -143,8 +148,8 @@ def run_index(args):
                     for i, pid in enumerate(valid_ids)
                 ]
                 up = session.post(
-                    f"{args.site}/api/vectors/upload",
-                    json={"items": payload},
+                    f"{args.site}/api/vectors/upload?engine={engine_param}",
+                    json={"engine": engine_param, "items": payload},
                     timeout=30,
                 ).json()
                 saved = up.get("saved", len(payload))
@@ -202,7 +207,7 @@ def run_local_search(args):
 def main():
     parser = argparse.ArgumentParser(description="Elshater Local DINOv2 / DINOv3 Fast Indexer")
     parser.add_argument("--site", default=DEFAULT_SITE, help="Live Cloudflare Workers URL")
-    parser.add_argument("--model", choices=["dinov2", "dinov3"], default="dinov2", help="Vision model")
+    parser.add_argument("--model", choices=["siglip2", "dinov2", "dinov3"], default="siglip2", help="Vision model (default: siglip2)")
     parser.add_argument("--hf-token", default=os.environ.get("HF_TOKEN"), help="HuggingFace token (needed for DINOv3)")
     parser.add_argument("--batch-size", type=int, default=32, help="Products per batch (max 40)")
     parser.add_argument("--workers", type=int, default=8, help="Parallel image download threads")
