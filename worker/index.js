@@ -1094,6 +1094,33 @@ export default {
       return json({ ok: true, saved: stmts.length });
     }
 
+    // 1.47b Optional Remote Vision Server Proxy (Render.com FastAPI ONNX for SigLIP 2 + DINOv3)
+    if (pathname === '/api/vision/embed' && request.method === 'POST') {
+      const visionUrl = (env.VISION_API_URL || '').trim().replace(/\/+$/, '');
+      if (!visionUrl) {
+        return json({ enabled: false, error: 'VISION_API_URL not configured' }, 404);
+      }
+      const body = await request.text();
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        const upstream = await fetch(`${visionUrl}/embed`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!upstream.ok) {
+          return json({ enabled: true, error: `Vision server HTTP ${upstream.status}` }, 502);
+        }
+        const data = await upstream.json();
+        return json({ enabled: true, ...data });
+      } catch (err) {
+        return json({ enabled: true, error: err?.message || 'Vision server timeout' }, 504);
+      }
+    }
+
     if (pathname === '/api/vectors/pack' && request.method === 'GET') {
       const { eng, table } = await resolveVecTable(url.searchParams.get('engine'));
       const fresh = url.searchParams.get('fresh') === '1';

@@ -194,12 +194,40 @@ async function runWorkersAISearch(imgSrc, onStatus = () => {}) {
   return data;
 }
 
-async function runVisualEngineSearch(engineName, imgSrc, topK = 50, onStatus = () => {}) {
+function base64ToInt8(b64) {
+  const bin = atob(b64);
+  const out = new Int8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = (bin.charCodeAt(i) << 24) >> 24;
+  return out;
+}
+
+async function tryRemoteVisionEmbed(imgSrc, wantedEngines = ['siglip2', 'dinov3']) {
+  try {
+    const imageBase64 = await imageToCompressedBase64(imgSrc, 384);
+    const res = await fetch('/api/vision/embed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, engines: wantedEngines }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data?.ok || !data?.vectors) return null;
+    const out = {};
+    for (const [k, v] of Object.entries(data.vectors)) {
+      if (typeof v === 'string' && v.length > 32) out[k] = base64ToInt8(v);
+    }
+    return Object.keys(out).length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+async function runVisualEngineSearch(engineName, imgSrc, topK = 50, onStatus = () => {}, precomputedVec = null) {
   const pack = await loadVectorPack(engineName, false);
   if (!pack || pack.count === 0) {
     return { indexedCount: 0, matches: [] };
   }
-  const queryVec = await embedImageWith(engineName, imgSrc, onStatus);
+  const queryVec = precomputedVec || (await embedImageWith(engineName, imgSrc, onStatus));
   const scored = new Array(pack.count);
   for (let i = 0; i < pack.count; i++) {
     scored[i] = {
@@ -244,7 +272,8 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
   if (mode === 'siglip2' || mode === 'dinov3') {
     const label = mode === 'dinov3' ? 'Meta DINOv3' : 'Google SigLIP 2';
     onStatus(`📦 جاري فحص فهرس ${label}...`);
-    const vis = await runVisualEngineSearch(mode, imgSrc, topK, onStatus);
+    const remoteVecs = await tryRemoteVisionEmbed(imgSrc, [mode]);
+    const vis = await runVisualEngineSearch(mode, imgSrc, topK, onStatus, remoteVecs?.[mode] || null);
     return {
       mode,
       indexedCount: vis.indexedCount,
@@ -258,10 +287,11 @@ export async function searchByImage(imgSrc, options = 30, legacyOnStatus = null)
 
   // TRIPLE FUSION MODE: Google SigLIP 2 + Meta DINOv3 + Cloudflare Workers AI (Vision + OCR) in parallel!
   onStatus('🏆 جاري البحث الثلاثي المدمج (SigLIP 2 + DINOv3 + Workers AI OCR)...');
+  const remoteVecs = await tryRemoteVisionEmbed(imgSrc, ['siglip2', 'dinov3']);
   const [aiResult, sigResult, d3Result] = await Promise.allSettled([
     runWorkersAISearch(imgSrc, () => {}),
-    runVisualEngineSearch('siglip2', imgSrc, 60, (msg) => onStatus(msg)),
-    runVisualEngineSearch('dinov3', imgSrc, 60, () => {}),
+    runVisualEngineSearch('siglip2', imgSrc, 60, (msg) => onStatus(msg), remoteVecs?.siglip2 || null),
+    runVisualEngineSearch('dinov3', imgSrc, 60, () => {}, remoteVecs?.dinov3 || null),
   ]);
 
   const ai = aiResult.status === 'fulfilled' ? aiResult.value : null;
