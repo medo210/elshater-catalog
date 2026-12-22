@@ -2036,10 +2036,10 @@ async function runImageSearchWithSrc(imgSrc) {
     $('#imgSearchBannerTitle').textContent = `📷 نتائج البحث بالصورة — ${modeLabels[state.imageSearchMode] || ''}`;
     $('#imgSearchBannerSub').textContent =
       state.imageSearchMode === 'ai'
-        ? `أقرب ${state.products.length} منتج من كامل الكتالوج عبر Workers AI + OCR`
+        ? `أقرب ${state.products.length} منتج • الخادم: Cloudflare Workers AI + OCR`
         : state.imageSearchMode === 'dinov3'
-          ? `أقرب ${state.products.length} منتج (فهرس DINOv3: ${(res.indexedCount || 0).toLocaleString('en-US')} منتج)`
-          : `أقرب ${state.products.length} منتج (SigLIP 2: ${(res.indexedCount || 0).toLocaleString('en-US')} • DINOv3: ${(res.dinov3Count || 0).toLocaleString('en-US')})`;
+          ? `أقرب ${state.products.length} منتج • ☁️ Render Cloud (DINOv3: ${(res.indexedCount || 0).toLocaleString('en-US')})`
+          : `أقرب ${state.products.length} منتج • ☁️ Render Cloud + Cloudflare AI (SigLIP 2: ${(res.indexedCount || 0).toLocaleString('en-US')} • DINOv3: ${(res.dinov3Count || 0).toLocaleString('en-US')})`;
     renderAiTagsInto($('#imgSearchBannerTags'), res);
     $('#imgSearchActiveBanner').classList.remove('hidden');
     $('#imgSearchModal').classList.add('hidden');
@@ -2067,11 +2067,36 @@ function clearImageSearch() {
   fetchProducts(true);
 }
 
+async function checkAndWakeVisionServerUI() {
+  const bar = $('#visionServerBar');
+  const badge = $('#visionServerBadge');
+  if (!bar || !badge) return;
+  bar.classList.remove('online');
+  bar.classList.add('waking');
+  badge.innerHTML = '☁️ شغال على: <strong>Render Cloud (SigLIP 2 + DINOv3) + Cloudflare AI</strong> • 🟡 جاري التأكد / الإيقاظ...';
+  try {
+    const mod = await loadImageSearchModule();
+    const res = await mod.wakeRenderServer((msg) => {
+      badge.innerHTML = `☁️ شغال على: <strong>Render Cloud (SigLIP 2 + DINOv3) + Cloudflare AI</strong> • 🟡 ${escapeHtml(msg)}`;
+    }, 3);
+    if (res.online) {
+      bar.classList.remove('waking');
+      bar.classList.add('online');
+      badge.innerHTML = '☁️ شغال على: <strong>Render Cloud (SigLIP 2 + DINOv3) + Cloudflare AI</strong> • 🟢 متصل وجاهز';
+    } else {
+      badge.innerHTML = '☁️ شغال على: <strong>Render Cloud (SigLIP 2 + DINOv3)</strong> • 🟡 السيرفر بيصحى، جرب البحث وهيكمل تلقائياً';
+    }
+  } catch {
+    badge.innerHTML = '☁️ شغال على: <strong>Render Cloud (SigLIP 2 + DINOv3)</strong> • 🟡 جاري الإيقاظ...';
+  }
+}
+
 function bindImageSearchEvents() {
   const openModal = () => {
     $('#imgSearchModal').classList.remove('hidden');
     $('#imgSearchStatus').classList.add('hidden');
     refreshVectorStats();
+    checkAndWakeVisionServerUI();
   };
 
   // Mode selector tabs
@@ -2161,7 +2186,7 @@ function bindImageSearchEvents() {
     $('#indexerProgressWrap').classList.remove('hidden');
     const msgEl = $('#indexerStatusMsg');
     const fillEl = $('#indexerProgressFill');
-    msgEl.textContent = '⏳ جاري تحميل نموذج Google SigLIP 2...';
+    msgEl.textContent = '☁️ جاري الاتصال بسيرفر Render السحابي للفهرسة...';
 
     try {
       const mod = await loadImageSearchModule();
@@ -2172,7 +2197,8 @@ function bindImageSearchEvents() {
           if (p.total > 0 && p.indexed !== undefined) {
             const pct = Math.min(100, Math.round((p.indexed / p.total) * 100));
             fillEl.style.width = `${pct}%`;
-            $('#vectorStatsText').textContent = `مفهرس: ${p.indexed.toLocaleString('en-US')} من أصل ${p.total.toLocaleString('en-US')} منتج نشط (${pct}%)`;
+            const d3 = (p.dinov3Indexed ?? 0).toLocaleString('en-US');
+            $('#vectorStatsText').textContent = `SigLIP 2: ${p.indexed.toLocaleString('en-US')}/${p.total.toLocaleString('en-US')} • DINOv3: ${d3}/${p.total.toLocaleString('en-US')} (${pct}%)`;
           }
         },
       });

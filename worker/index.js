@@ -1094,7 +1094,32 @@ export default {
       return json({ ok: true, saved: stmts.length });
     }
 
-    // 1.47b Optional Remote Vision Server Proxy (Render.com FastAPI ONNX for SigLIP 2 + DINOv3)
+    // 1.47b Remote Vision Server Proxy (Render.com FastAPI ONNX for SigLIP 2 + DINOv3 — Auto-Wake + Cloud Indexing)
+    if (pathname === '/api/vision/health' && request.method === 'GET') {
+      const visionUrl = (env.VISION_API_URL || '').trim().replace(/\/+$/, '');
+      if (!visionUrl) {
+        return json({ ok: false, online: false, provider: 'غير مربوط' }, 200);
+      }
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 28000);
+        const upstream = await fetch(`${visionUrl}/health`, { method: 'GET', signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!upstream.ok) {
+          return json({ ok: false, online: false, status: upstream.status, provider: 'Render Cloud (SigLIP 2 + DINOv3)' }, 200);
+        }
+        const data = await upstream.json().catch(() => ({}));
+        return json({
+          ok: true,
+          online: true,
+          provider: 'Render Cloud (SigLIP 2 + DINOv3)',
+          models: data.models || ['SigLIP 2', 'DINOv3'],
+        });
+      } catch (err) {
+        return json({ ok: false, online: false, waking: true, error: err?.message || 'Waking up', provider: 'Render Cloud (SigLIP 2 + DINOv3)' }, 200);
+      }
+    }
+
     if (pathname === '/api/vision/embed' && request.method === 'POST') {
       const visionUrl = (env.VISION_API_URL || '').trim().replace(/\/+$/, '');
       if (!visionUrl) {
@@ -1103,7 +1128,7 @@ export default {
       const body = await request.text();
       try {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 12000);
+        const timer = setTimeout(() => ctrl.abort(), 28000);
         const upstream = await fetch(`${visionUrl}/embed`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1112,12 +1137,38 @@ export default {
         });
         clearTimeout(timer);
         if (!upstream.ok) {
-          return json({ enabled: true, error: `Vision server HTTP ${upstream.status}` }, 502);
+          return json({ enabled: true, error: `Render HTTP ${upstream.status}` }, 502);
         }
         const data = await upstream.json();
-        return json({ enabled: true, ...data });
+        return json({ enabled: true, provider: 'Render Cloud', ...data });
       } catch (err) {
-        return json({ enabled: true, error: err?.message || 'Vision server timeout' }, 504);
+        return json({ enabled: true, error: err?.message || 'Render timeout' }, 504);
+      }
+    }
+
+    if (pathname === '/api/vision/index-missing' && request.method === 'POST') {
+      const visionUrl = (env.VISION_API_URL || '').trim().replace(/\/+$/, '');
+      if (!visionUrl) {
+        return json({ error: 'VISION_API_URL not configured' }, 404);
+      }
+      const body = await request.text();
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 55000);
+        const upstream = await fetch(`${visionUrl}/index-missing`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
+        if (!upstream.ok) {
+          return json({ error: `Render HTTP ${upstream.status}` }, 502);
+        }
+        const data = await upstream.json();
+        return json({ ok: true, provider: 'Render Cloud', ...data });
+      } catch (err) {
+        return json({ error: err?.message || 'Render indexing timeout' }, 504);
       }
     }
 
