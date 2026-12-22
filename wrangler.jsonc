@@ -17,5 +17,8 @@
   ],
   "ai": {
     "binding": "AI"
+  },
+  "vars": {
+    "VISION_API_URL": "https://elshater-vision.onrender.com"
   }
 }
