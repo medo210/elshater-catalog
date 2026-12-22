@@ -1,0 +1,45 @@
+name: Cloud Visual Indexer (SigLIP 2 + DINOv3)
+
+on:
+  schedule:
+    # Runs automatically every 6 hours to index any newly synced products
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      batch_size:
+        description: 'Batch size (max 40)'
+        required: false
+        default: '24'
+
+concurrency:
+  group: visual-indexer
+  cancel-in-progress: false
+
+jobs:
+  index-products:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install ONNX Runtime & image libs
+        run: pip install --quiet onnxruntime pillow numpy requests tqdm
+
+      - name: Cache ONNX Vision Models (SigLIP 2 + DINOv3)
+        uses: actions/cache@v4
+        with:
+          path: scripts/.cache
+          key: onnx-vision-models-v1
+
+      - name: Index missing products with Google SigLIP 2 (768-dim)
+        run: python -u scripts/index_images_local.py --model siglip2 --batch-size ${{ github.event.inputs.batch_size || '24' }} --workers 12
+
+      - name: Index missing products with Meta DINOv3 (384-dim)
+        run: python -u scripts/index_images_local.py --model dinov3 --batch-size ${{ github.event.inputs.batch_size || '24' }} --workers 12
