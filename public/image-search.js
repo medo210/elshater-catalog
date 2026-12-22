@@ -335,9 +335,20 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
     message: '☁️ بدء الفهرسة السحابية على Render Cloud (SigLIP 2 + DINOv3)...',
   });
 
+  let batchNum = 0;
+  let retries = 0;
   while (!shouldStop()) {
     if (maxItems > 0 && sessionSaved >= maxItems) break;
-    const batchLim = maxItems > 0 ? Math.min(8, Math.max(1, maxItems - sessionSaved)) : 8;
+    batchNum++;
+    const batchLim = maxItems > 0 ? Math.min(2, Math.max(1, maxItems - sessionSaved)) : 2;
+
+    onProgress({
+      indexed: stats.indexed || 0,
+      dinov3Indexed: stats.dinov3Indexed || 0,
+      total: stats.total || total,
+      sessionSaved,
+      message: `☁️ [Render Cloud] جاري فهرسة دفعة #${batchNum} (${batchLim} منتج — SigLIP 2 + DINOv3)...`,
+    });
 
     const res = await fetch('/api/vision/index-missing', {
       method: 'POST',
@@ -346,8 +357,14 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
+      if ((res.status === 502 || res.status === 504) && retries < 2) {
+        retries++;
+        await sleep(3000);
+        continue;
+      }
       throw new Error(data.error || `Render HTTP ${res.status}`);
     }
+    retries = 0;
 
     const s2 = data.summary?.siglip2 || { fetched: 0, saved: 0 };
     const d3 = data.summary?.dinov3 || { fetched: 0, saved: 0 };
@@ -363,7 +380,7 @@ export async function indexMissingProducts({ onProgress = () => {}, shouldStop =
       dinov3Indexed: stats.dinov3Indexed || 0,
       total: stats.total || total,
       sessionSaved,
-      message: `☁️ [Render Cloud] SigLIP 2: ${(stats.indexed || 0).toLocaleString('en-US')}/${total.toLocaleString('en-US')} • DINOv3: ${(stats.dinov3Indexed || 0).toLocaleString('en-US')}/${total.toLocaleString('en-US')}`,
+      message: `✅ [Render Cloud] تم حفظ الدفعة #${batchNum} • SigLIP 2: ${(stats.indexed || 0).toLocaleString('en-US')}/${total.toLocaleString('en-US')} • DINOv3: ${(stats.dinov3Indexed || 0).toLocaleString('en-US')}/${total.toLocaleString('en-US')}`,
     });
 
     if ((s2.fetched || 0) === 0 && (d3.fetched || 0) === 0) break;
